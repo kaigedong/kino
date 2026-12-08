@@ -21,7 +21,7 @@ struct AlbumDetailView: View {
 
                 if loading {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 160)
-                } else if album.isBabyAlbum, !days.isEmpty, let client = model.client {
+                } else if !days.isEmpty, let client = model.client {
                     // A growth album has its own timeline service that carries
                     // the child's age per day.
                     ForEach(days) { day in

@@ -19,7 +19,7 @@ BUNDLE_ID="app.kino.tv"
 SHORT_VERSION="0.1"
 # A build stamp rather than a counter file: it keeps increasing across a wiped
 # build directory, and it says which build is on the TV when someone asks.
-BUILD_NUMBER="${KINO_BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
+BUILD_NUMBER="${KINO_BUILD_NUMBER:-$(date +%Y%m%d%H%M%S)}"
 OUT="build"
 
 case "$MODE" in
@@ -28,12 +28,16 @@ case "$MODE" in
     TARGET="arm64-apple-tvos26.0"
     PLATFORM="AppleTVOS"
     APP_DIR="$OUT/$APP.app"
+    DEBUG_FLAGS=()
     ;;
   sim)
     SDK="$(xcrun --sdk appletvsimulator --show-sdk-path)"
     TARGET="arm64-apple-tvos26.0-simulator"
     PLATFORM="AppleTVSimulator"
     APP_DIR="$OUT/$APP-sim.app"
+    # The simulator build carries the verification hooks the Mac app has under
+    # `#if DEBUG` (KINO_OPEN). The .ipa is built without them.
+    DEBUG_FLAGS=(-DDEBUG)
     ;;
   *)
     echo "usage: $0 [device|sim]" >&2
@@ -46,6 +50,10 @@ SOURCES=(
   Sources/Kino/Model/*.swift
   Sources/KinoTV/*.swift
 )
+
+# The clang importer reads SDKROOT, not -sdk, and warns about the macOS sysroot
+# on every module it builds without it.
+export SDKROOT="$SDK"
 
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR"
@@ -60,6 +68,7 @@ xcrun swiftc \
   -swift-version 5 \
   -parse-as-library \
   -O \
+  ${DEBUG_FLAGS[@]+"${DEBUG_FLAGS[@]}"} \
   "${SOURCES[@]}" \
   -o "$APP_DIR/$APP"
 
@@ -91,6 +100,7 @@ cat > "$APP_DIR/Info.plist" <<PLIST
     <key>NSAllowsLocalNetworking</key><true/>
   </dict>
 </dict>
+</plist>
 PLIST
 
 plutil -lint "$APP_DIR/Info.plist" >/dev/null

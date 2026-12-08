@@ -147,7 +147,11 @@ struct Album: Decodable, Identifiable, Hashable {
     var id: Int { albumId }
     var name: String { albumName ?? "未命名相册" }
     var count: Int { (photoCount ?? 0) + (videoCount ?? 0) }
-    var isBabyAlbum: Bool { birthday != nil || category == 1 }
+    /// A growth album is the only kind that carries ages, and the server marks
+    /// it with `category == 1` plus a real birthday. Testing `birthday != nil`
+    /// instead was wrong: every ordinary album sends `birthday: ""`, which is
+    /// non-nil, so the test was true for all 72 albums.
+    var isBabyAlbum: Bool { category == 1 || (birthday?.isEmpty == false) }
 }
 
 struct AlbumListPage: Decodable {

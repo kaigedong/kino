@@ -127,7 +127,18 @@ final class TimelineStore {
         return out
     }
 
+    /// A network failure arrives as a bare `URLError`, and `String(describing:)`
+    /// on one is a paragraph no one reads on a TV. `localizedDescription` is the
+    /// one short sentence the system already has for it.
     private static func message(_ error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
+
+    #if DEBUG
+    /// Verification aid for the simulator build only.
+    func newestPhoto() async -> Photo? {
+        guard let day = months.first?.days.first else { return nil }
+        return await photos(for: day).first
+    }
+    #endif
 }

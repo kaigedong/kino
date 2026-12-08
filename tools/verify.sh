@@ -12,6 +12,8 @@ OUT=/tmp/kino-verify-build
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp Sources/Kino/Net/Signer.swift "$OUT/"
 cp Sources/Kino/Net/FnOSClient.swift "$OUT/"
+cp Sources/Kino/Net/AlbumQueries.swift "$OUT/"
+cp Sources/Kino/Net/SearchQueries.swift "$OUT/"
 cp Sources/Kino/Model/Models.swift "$OUT/"
 cp tools/verify.swift "$OUT/main.swift"
 

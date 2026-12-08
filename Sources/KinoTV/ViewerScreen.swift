@@ -16,7 +16,7 @@ struct ViewerScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            RemoteImage(path: photo.originalPath(client), client: client, contentMode: .fit)
+            RemoteImage(path: photo.originalPath(client), client: client, contentMode: .fit, holdsPlaceholder: false)
                 .ignoresSafeArea()
                 .padding(24)
 

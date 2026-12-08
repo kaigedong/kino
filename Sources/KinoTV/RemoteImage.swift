@@ -50,13 +50,18 @@ struct RemoteImage: View {
     let path: String?
     let client: FnOSClient
     var contentMode: ContentMode = .fill
+    /// A grid cell holds its shape while the picture loads; a viewer has
+    /// nothing to hold and a grey slab behind a photograph reads as a bug.
+    var holdsPlaceholder = true
 
     @State private var image: UIImage?
     @State private var failed = false
 
     var body: some View {
         ZStack {
-            Rectangle().fill(.quaternary.opacity(0.35))
+            if holdsPlaceholder {
+                Rectangle().fill(.quaternary.opacity(0.35))
+            }
 
             if let image {
                 Image(uiImage: image)

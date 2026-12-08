@@ -348,8 +348,9 @@ final class AppModel {
         }
     }
 
-    /// `gallery/getList` answers a keyword search on the same endpoint it uses
-    /// for everything else; there is no separate search service to call.
+    /// Keyword search has to go to the v2 search endpoint. The same parameter on
+    /// `gallery/getList` is accepted and ignored, which makes a naive client look
+    /// like it is searching while it returns the whole library.
     func runSearch() async {
         guard let client else { return }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -358,19 +359,20 @@ final class AppModel {
         errorText = nil
         defer { isBusy = false }
         do {
-            let page = try await client.gallery(limit: 500, keyword: q)
+            let page = try await client.search(keyword: q)
             searchResults = page.list ?? []
         } catch {
             errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
         }
     }
 
-    /// Ordinary albums list their photos through the gallery endpoint scoped by
-    /// `album_id`; only a growth album has its own timeline service.
+    /// Every album, including one shared by another account, lists its photos
+    /// through the album endpoint. `gallery/getList?album_id=` is not an option:
+    /// it drops the parameter for a foreign album and returns the whole library.
     func albumPhotos(_ album: Album) async -> [Photo] {
         guard let client else { return [] }
         do {
-            let page = try await client.gallery(limit: 600, albumId: album.albumId)
+            let page = try await client.albumPhotos(albumId: album.albumId)
             return page.list ?? []
         } catch {
             return []

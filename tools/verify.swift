@@ -104,23 +104,72 @@ Task {
         return "\(p.list?.count ?? 0) 张"
     }
 
-    await step("关键词搜索") {
-        let p = try await client.gallery(limit: 5, keyword: "猫")
-        return "\(p.list?.count ?? 0) 张 (关键词 猫)"
+    await step("关键词搜索（必须真的过滤，不能只比条数）") {
+        let base = try await client.gallery(limit: 6)
+        let hit = try await client.search(keyword: "猫")
+        let baseIds = (base.list ?? []).map(\.id)
+        let hitIds = (hit.list ?? []).map(\.id)
+        // Comparing counts would have passed while the parameter was ignored;
+        // the earlier version of this check did exactly that.
+        guard hitIds != baseIds else {
+            throw FnOSError.server(code: -1, msg: "结果与未过滤基线相同，搜索没有生效")
+        }
+        return "\(hitIds.count) 张，与基线不同"
     }
 
-    await step("普通相册照片 album_id") {
+    await step("媒体类型筛选 file_type=video") {
+        let video = try await client.search(filters: [.init(name: "file_type", value: "video")])
+        let list = video.list ?? []
+        let allVideo = list.allSatisfy { $0.isVideo }
+        return "\(list.count) 个，全部是视频=\(allVideo)"
+    }
+
+    await step("普通相册照片（必须真按相册过滤）") {
         let albums: AlbumListPage = try await client.albums()
-        guard let a = albums.list?.first(where: { !$0.isBabyAlbum }) ?? albums.list?.first else {
-            throw FnOSError.server(code: -1, msg: "没有相册")
+        guard let a = albums.list?.first(where: { !$0.isBabyAlbum }) else {
+            throw FnOSError.server(code: -1, msg: "没有普通相册")
         }
-        let p = try await client.gallery(limit: 5, albumId: a.albumId)
-        return "\(a.name) → \(p.list?.count ?? 0) 张"
+        let base = try await client.gallery(limit: 8)
+        let page = try await client.albumPhotos(albumId: a.albumId, limit: 8)
+        let baseIds = Set((base.list ?? []).map(\.id))
+        let ids = (page.list ?? []).map(\.id)
+        guard ids.contains(where: { !baseIds.contains($0) }) || ids.count != (base.list ?? []).count else {
+            throw FnOSError.server(code: -1, msg: "与整库首屏相同，album_id 可能被忽略")
+        }
+        return "\(a.name) → \(ids.count) 张，与整库首屏不同"
     }
 
     await step("回收站") {
         let p = try await client.recycleBin(limit: 5)
         return "\(p.list?.count ?? 0) 项"
+    }
+
+    await step("相册：时间轴（成长相册 21）") {
+        guard let page = await client.albumTimeline(albumId: 21) else {
+            throw FnOSError.server(code: -1, msg: "没有时间轴")
+        }
+        let days = page.list ?? []
+        return "\(days.count) 天 · 首日年龄 \(days.first?.ageLabel ?? "-")"
+    }
+
+    await step("相册：时间轴（他人的共享相册 58）") {
+        guard let page = await client.albumTimeline(albumId: 58) else {
+            throw FnOSError.server(code: -1, msg: "没有时间轴")
+        }
+        return "\(page.list?.count ?? 0) 天"
+    }
+
+    await step("相册：照片（共享相册 58 应为他人的 3392 张，而非整库）") {
+        let page = try await client.albumPhotos(albumId: 58, limit: 4000)
+        let list = page.list ?? []
+        let ids = Set(list.map(\.id))
+        let first = list.first?.id ?? -1
+        return "\(list.count) 张 · \(ids.count) 个不同 id · 首张 \(first) · 有缩略图字段=\(list.first?.additional?.thumbnail?.sUrl != nil)"
+    }
+
+    await step("相册：照片（自己的普通相册 3）") {
+        let page = try await client.albumPhotos(albumId: 3, limit: 10)
+        return "\(page.list?.count ?? 0) 张"
     }
 
     await step("share_link/list") {

@@ -10,7 +10,6 @@ struct TimelineScreen: View {
     let client: FnOSClient
     let serverLabel: String
     let dayCount: Int
-    let onReload: () -> Void
     let onOpen: (Photo) -> Void
 
     var body: some View {
@@ -38,11 +37,6 @@ struct TimelineScreen: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .kinoGlassCapsule()
-            Button(action: onReload) {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.glass)
-            .controlSize(.large)
         }
     }
 }

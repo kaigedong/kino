@@ -16,7 +16,18 @@ struct RootView: View {
                 ViewerScreen(photo: viewing, client: client) { self.viewing = nil }
             }
         }
-        .task { await store.start() }
+        .task {
+            await store.start()
+            #if DEBUG
+            // The same verification aid `AppModel` has on the Mac: open the
+            // newest day's first photograph so the viewer can be looked at
+            // without a remote. Debug builds only.
+            if ProcessInfo.processInfo.environment["KINO_OPEN"] == "1",
+               let photo = await store.newestPhoto() {
+                viewing = photo
+            }
+            #endif
+        }
     }
 
     @ViewBuilder
@@ -38,7 +49,6 @@ struct RootView: View {
                     client: client,
                     serverLabel: store.serverLabel,
                     dayCount: store.dayCount,
-                    onReload: { Task { await store.reload() } },
                     onOpen: { viewing = $0 }
                 )
             }
