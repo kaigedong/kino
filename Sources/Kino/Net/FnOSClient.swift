@@ -1,0 +1,224 @@
+import Foundation
+
+enum FnOSError: LocalizedError {
+    case badURL
+    case unauthorized
+    case server(code: Int, msg: String)
+    case http(Int)
+    case decoding(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .badURL: return "地址无效"
+        case .unauthorized: return "登录已失效，请重新登录"
+        case let .server(code, msg): return "服务返回 \(code)：\(msg)"
+        case let .http(code): return "HTTP \(code)"
+        case let .decoding(detail): return "响应解析失败：\(detail)"
+        }
+    }
+}
+
+/// Talks to one fnOS server. Identity is whatever the web app produced: a
+/// session cookie plus, when present, the same token as an `AccessToken`
+/// header. Request signing reproduces the web app's `authx`.
+struct FnOSClient {
+
+    let base: URL
+    /// The session value the server issued. Also sent as `AccessToken`, the
+    /// header the server's CORS policy advertises; sending both costs nothing
+    /// and removes a guess about which one it reads.
+    let token: String
+    /// Cookie name the value belongs to: `Trim-MC-token` for an account
+    /// session, the share id for a public share.
+    var cookieName: String = "Trim-MC-token"
+    /// Prefix the stream endpoints hang off. An account session uses `/p`; a
+    /// public share mounts the whole photo app under `/s/<id>/busapi/p`, so the
+    /// same photo needs a different path. Hardcoding `/p` here 401s on a share.
+    var streamBase: String = "/p"
+
+    /// A NAS on the LAN almost always presents a self-signed certificate. The
+    /// system refuses it, so the app accepts the trust for the one host the
+    /// person typed and nothing else.
+    private let session: URLSession
+
+    init(base: URL, token: String, cookieName: String = "Trim-MC-token", streamBase: String = "/p") {
+        self.base = base
+        self.token = token
+        self.cookieName = cookieName
+        self.streamBase = streamBase
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = true
+        cfg.httpCookieAcceptPolicy = .always
+        cfg.timeoutIntervalForRequest = 25
+        cfg.waitsForConnectivity = false
+        self.session = URLSession(
+            configuration: cfg,
+            delegate: HostTrust(host: base.host),
+            delegateQueue: nil
+        )
+    }
+
+    private static let decoder: JSONDecoder = JSONDecoder()
+
+    // MARK: - Core
+
+    func url(_ path: String, _ query: [(String, String)] = []) -> URL? {
+        guard var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        c.path = path.hasPrefix("/") ? path : "/" + path
+        c.queryItems = query.isEmpty ? nil : query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        return c.url
+    }
+
+    func get<T: Decodable>(_ path: String, _ query: [(String, String)] = []) async throws -> T {
+        guard let url = url(path, query) else { throw FnOSError.badURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(Signer.authx(path: path, query: query), forHTTPHeaderField: "authx")
+        req.setValue(token, forHTTPHeaderField: "AccessToken")
+        req.setValue("\(cookieName)=\(token)", forHTTPHeaderField: "Cookie")
+        return try await send(req)
+    }
+
+    func raw(_ path: String, _ query: [(String, String)] = []) async throws -> Data {
+        guard let url = url(path, query) else { throw FnOSError.badURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue(Signer.authx(path: path, query: query), forHTTPHeaderField: "authx")
+        req.setValue(token, forHTTPHeaderField: "AccessToken")
+        req.setValue("\(cookieName)=\(token)", forHTTPHeaderField: "Cookie")
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
+        guard http.statusCode == 200 else { throw http.statusCode == 401 ? FnOSError.unauthorized : FnOSError.http(http.statusCode) }
+        return data
+    }
+
+    private func send<T: Decodable>(_ req: URLRequest) async throws -> T {
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
+        if http.statusCode == 401 { throw FnOSError.unauthorized }
+        guard http.statusCode == 200 else { throw FnOSError.http(http.statusCode) }
+        do {
+            let env = try Self.decoder.decode(Envelope<T>.self, from: data)
+            if env.code != 0 { throw FnOSError.server(code: env.code, msg: env.msg ?? "") }
+            guard let payload = env.data else { throw FnOSError.decoding("data 为空") }
+            return payload
+        } catch let e as FnOSError {
+            throw e
+        } catch {
+            throw FnOSError.decoding(String(describing: error).prefix(160).description)
+        }
+    }
+
+    // MARK: - Streams
+    //
+    // Thumbnails and originals are plain GETs with no envelope, so they are
+    // fetched as data and handed to SwiftUI as images.
+
+    enum ThumbSize: String { case xs, s, m, o }
+
+    func thumbPath(_ p: Photo, _ size: ThumbSize = .s) -> String? {
+        guard let uuid = p.photoUUID else { return nil }
+        return "\(streamBase)/api/v1/stream/p/t/\(p.id)/\(size.rawValue)/\(uuid)"
+    }
+
+    func originalPath(_ p: Photo) -> String { "\(streamBase)/api/v1/stream/v/\(p.id)" }
+
+    func imageData(_ path: String) async throws -> Data { try await raw(path) }
+
+    // MARK: - Endpoints
+
+    func galleryTimeline() async throws -> TimelinePage {
+        try await get("/p/api/v1/gallery/timeline", [("lan", "zh-CN")])
+    }
+
+    func galleryList(offset: Int, limit: Int) async throws -> GalleryPage {
+        try await get("/p/api/v1/gallery/getList", [
+            ("offset", "\(offset)"), ("limit", "\(limit)"),
+            ("sort_by", "date_time"), ("sort_direction", "desc"), ("lan", "zh-CN"),
+        ])
+    }
+
+    func albums() async throws -> AlbumListPage {
+        try await get("/p/api/v1/album/list", [
+            ("sort_by", "date_time"), ("sort_direction", "desc"),
+            ("offset", "0"), ("limit", "500"), ("lan", "zh-CN"),
+        ])
+    }
+
+    func people() async throws -> PersonPage {
+        try await get("/p/api/v1/ai-person/list", [
+            ("orderBy", "name"), ("getAll", "true"), ("lan", "zh-CN"),
+        ])
+    }
+
+    func smartCategories(_ main: String) async throws -> SmartCategoryPage {
+        try await get("/p/api/v1/ai-smart-rec/categories", [
+            ("mainCategory", main), ("limit", "60"), ("lan", "zh-CN"),
+        ])
+    }
+
+    func tags() async throws -> TagPage {
+        try await get("/p/api/v1/explore/tags", [("offset", "0"), ("limit", "200"), ("lan", "zh-CN")])
+    }
+
+    func places() async throws -> PlacePage {
+        try await get("/p/api/v1/explore/geos", [("offset", "0"), ("limit", "200"), ("lan", "zh-CN")])
+    }
+
+    func userInfo() async throws -> [String: JSONAny] {
+        try await get("/p/api/v1/user/info")
+    }
+
+    func sysConfig() async throws -> [String: JSONAny] {
+        try await get("/p/api/v1/sys_config/list", [("lan", "zh-CN")])
+    }
+
+    /// The probe the connect sheet runs: a cheap endpoint whose failure mode is
+    /// unambiguous (401 = identity, 5000 = signing, 200 = good).
+    func probe() async throws -> String {
+        let cfg: [String: JSONAny] = try await get("/p/api/v1/sys_config/list", [("lan", "zh-CN")])
+        return "ok (\(cfg.count) keys)"
+    }
+}
+
+/// A lane for values whose shape the app does not pin down — configuration
+/// blobs, user info. Decoding them strictly would break on any server version.
+struct JSONAny: Decodable {
+    let value: Any
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let v = try? c.decode(Bool.self) { value = v }
+        else if let v = try? c.decode(Int.self) { value = v }
+        else if let v = try? c.decode(Double.self) { value = v }
+        else if let v = try? c.decode(String.self) { value = v }
+        else if let v = try? c.decode([JSONAny].self) { value = v.map(\.value) }
+        else if let v = try? c.decode([String: JSONAny].self) { value = v.mapValues(\.value) }
+        else { value = NSNull() }
+    }
+}
+
+
+/// Accepts the server trust of exactly one host. A photo app for a home NAS
+/// has no alternative: the certificate is self-signed and there is no CA to
+/// validate against. Scoping to the host the person entered means the app does
+/// not silently trust anything else it is asked to fetch.
+final class HostTrust: NSObject, URLSessionDelegate {
+    private let host: String?
+    init(host: String?) { self.host = host }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust,
+              challenge.protectionSpace.host == host
+        else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+}

@@ -1,0 +1,62 @@
+# Kino for macOS
+
+飞牛相册的 Mac 原生客户端。SwiftUI，macOS 26+，用系统自己的 Liquid Glass。
+
+## 跑起来
+
+```bash
+./tools/bundle.sh          # 构建 build/Kino.app
+open build/Kino.app
+```
+
+没有 Xcode 工程，没有依赖。`Package.swift` 是 SwiftPM，`tools/bundle.sh` 把它包成真正的 .app（Info.plist、ad-hoc 签名）。
+
+## 登录
+
+用**和网页完全相同的方式**登录：点「在网页里登录」，App 内嵌 `WKWebView` 打开飞牛自己的登录页，你在里面登录，App 读取它落下的 `Trim-MC-token`。没有重写登录、没有独立账号体系，所以两步验证、密码策略变化都照常工作。
+
+自签证书由 App 针对**你输入的那一个主机**接受（`HostTrust` / `WKWebView` 的 challenge 处理），不放开到任何其他域名。
+
+## 已验证
+
+`./tools/verify.sh <base> <cookie-name> <cookie-value>` 会把数据层单独编译出来，对着真实服务器跑一遍。四项全通过：
+
+```
+PASS  base 分享信息   — 可爱宝宝 · 238 照片 / 86 视频
+PASS  成长时间轴      — 94 天 · 年龄样本 2 岁 17 天, 2 岁 16 天, 2 岁 3 天
+PASS  某天照片列表    — 14 张 · 首张 3072×4096 jpeg
+PASS  缩略图下载并解码为图像 — 18819 字节 · 240×320
+```
+
+覆盖了：自签证书信任、`authx` 签名、信封解码、模型解码、缩略图下载与解码。
+
+签名算法在 `Sources/Kino/Net/Signer.swift` 顶部有完整推导，并已用两个真实响应验证过（`/busapi/base`、成长时间轴）。
+
+## 结构
+
+```
+Sources/Kino/
+  KinoApp.swift            入口
+  Design/Theme.swift       设计令牌 + 玻璃材质修饰器
+  Net/Signer.swift         authx 签名（已验证）
+  Net/FnOSClient.swift     所有端点、TLS 信任、缩略图路径
+  Model/Models.swift       Photo / Album / TimelineDay / Person …
+  Store/AppModel.swift     状态与加载
+  Store/Thumbnails.swift   图像缓存
+  Views/                   连接、时间轴、相册、人物、探索、查看器、播放器
+tools/
+  bundle.sh                打成 .app
+  verify.sh                对真实服务器验证数据层
+```
+
+## 已实现的界面
+
+- 照片：按天的时间轴，每天一行或数行**等高自适应**照片（保留原始比例，从不裁成正方形）
+- 相册：海报墙 + 相册详情（宝宝相册走成长时间轴，带每一天的年龄）
+- 人物、场景、标签、地点、分享给我
+- 查看器：全屏、`←` `→` 翻页、`esc` 返回、文件名/时间/尺寸/体积
+- 视频：交给系统播放器，带上会话头
+
+## 还没做
+
+回收站、搜索、上传、多选批量操作、分享链接管理。这些在飞牛网页端都有，接口也在 `README` 底部的清单里，是下一步。
