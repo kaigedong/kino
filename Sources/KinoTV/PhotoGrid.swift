@@ -80,6 +80,20 @@ final class FocusRelay {
         return index
     }
 
+    /// The same request, for a group that is on screen as several grids at
+    /// once. A dated list is one name over one grid per day, so the name alone
+    /// cannot say which grid should take the highlight; the position can. Only
+    /// the grid whose range holds it consumes the request, and the answer is
+    /// the index inside that grid.
+    func takeCell(group: String, within range: Range<Int>) -> Int? {
+        guard case let .cell(requested, index) = pending,
+              requested == group, range.contains(index) else {
+            return nil
+        }
+        pending = nil
+        return index - range.lowerBound
+    }
+
     /// A request that belongs to one control: the control consumes it.
     func takeControl(_ key: String) -> Bool {
         guard case let .control(requested) = pending, requested == key else {
@@ -91,7 +105,9 @@ final class FocusRelay {
 }
 
 /// A grid of photographs that are not one day: an album, a person, a category,
-/// a search result. The viewer steps through exactly this list.
+/// a search result, or one day of a dated list. The viewer steps through the
+/// list `pageList` names, which is the whole filtered run when this grid is one
+/// day of it.
 struct PhotoGrid: View {
     let photos: [Photo]
     let client: FnOSClient
@@ -99,6 +115,11 @@ struct PhotoGrid: View {
     /// once — every day of a growth album has its own — and only the one that
     /// was left should take the highlight back.
     var group: String = ""
+    /// Where this grid starts inside `pageList`. Zero when the grid is the whole
+    /// list.
+    var indexOffset: Int = 0
+    /// The list to hand the viewer. Nil means `photos` is already the whole list.
+    var pageList: [Photo]?
     let onOpen: ([Photo], Int) -> Void
 
     @Environment(FocusRelay.self) private var relay
@@ -112,7 +133,7 @@ struct PhotoGrid: View {
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: TVTheme.tileGap) {
             ForEach(Array(photos.enumerated()), id: \.element.id) { position, photo in
                 Button {
-                    onOpen(photos, position)
+                    onOpen(pageList ?? photos, indexOffset + position)
                 } label: {
                     PhotoTile(photo: photo, client: client)
                 }
@@ -126,7 +147,18 @@ struct PhotoGrid: View {
     }
 
     private func restoreFocus() {
-        guard !photos.isEmpty, let requested = relay.takeCell(group: group) else { return }
+        guard !photos.isEmpty else { return }
+        // The range first: on a dated list every day's grid shares the name, and
+        // only the day that holds the position may answer. A grid that is the
+        // whole list also takes a stale position past its end — the last tile
+        // was deleted while it was open — and clamps it, rather than leaving the
+        // highlight on nothing.
+        var requested = relay.takeCell(group: group,
+                                      within: indexOffset ..< indexOffset + photos.count)
+        if requested == nil, indexOffset == 0 {
+            requested = relay.takeCell(group: group).map { min(max($0, 0), photos.count - 1) }
+        }
+        guard let requested else { return }
         let clamped = min(max(requested, 0), photos.count - 1)
         // The request usually arrives in the same update that re-enables this
         // grid (the viewer closing, a screen being pushed). Assigning the focus
@@ -285,6 +317,13 @@ struct PhotoListScreen: View {
     /// the same thing as an empty list.
     var loading = false
     var emptyText = "这里没有可显示的照片"
+    /// True for every screen that is a mixed list: the photographs are grouped
+    /// by day and can be narrowed to one type. False only where that would be
+    /// two controls for one list.
+    var dated = true
+    /// False for a screen that is already one type (a media type): a 视频 chip
+    /// on the 视频 screen is a control that cannot do anything.
+    var filterable = true
     /// Nil at a tab root; set on a pushed screen. Menu is handled by the tab bar
     /// that owns the route; this is the on-screen chip and its only job is to
     /// call the same pop.
@@ -314,6 +353,9 @@ struct PhotoListScreen: View {
                             .foregroundStyle(.tertiary)
                             .padding(.top, 40)
                     }
+                } else if dated {
+                    DatedPhotoList(photos: photos, client: client, group: group,
+                                   filterable: filterable, onOpen: onOpen)
                 } else {
                     PhotoGrid(photos: photos, client: client, group: group, onOpen: onOpen)
                 }
@@ -358,6 +400,7 @@ struct MediaTypeScreen: View {
             group: group,
             onOpen: { list, index in onOpen(list, index) },
             loading: !loaded,
+            filterable: false,
             onBack: onBack
         )
         .task {
