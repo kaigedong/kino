@@ -70,7 +70,7 @@ private struct DayBlock: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             Text(day.title).font(TVTheme.dayHeader).foregroundStyle(.secondary)
 
             LazyVGrid(columns: Self.columns, alignment: .leading, spacing: TVTheme.tileGap) {
@@ -81,6 +81,10 @@ private struct DayBlock: View {
                         RemoteImage(path: photo.thumbPath(.s, client), client: client)
                             .frame(width: TVTheme.tile, height: TVTheme.tile)
                             .clipShape(.rect(cornerRadius: TVTheme.rTile))
+                            // tvOS card focus draws a platter outside the
+                            // content's frame. Without room reserved for it, the
+                            // platter of the first row covers the day header.
+                            .padding(10)
                     }
                     .buttonStyle(.card)
                 }
