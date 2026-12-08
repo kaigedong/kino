@@ -77,6 +77,7 @@ struct TimelineDay: Decodable, Identifiable, Hashable {
 
 struct TimelinePage: Decodable {
     let list: [TimelineDay]?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(TimelineDay.self, from: decoder) }
 }
 
 // MARK: - Album
@@ -103,6 +104,7 @@ struct Album: Decodable, Identifiable, Hashable {
 
 struct AlbumListPage: Decodable {
     let list: [Album]?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(Album.self, from: decoder) }
 }
 
 struct AlbumItemPage: Decodable {
@@ -118,7 +120,7 @@ struct AlbumItemPage: Decodable {
 
 struct GalleryPage: Decodable {
     let list: [Photo]?
-    let total: Int?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(Photo.self, from: decoder) }
 }
 
 // MARK: - People
@@ -200,4 +202,21 @@ enum FnOSDate {
 
     static func startOfDay(_ d: Date) -> String { dayFmt.string(from: d) + " 00:00:00" }
     static func endOfDay(_ d: Date) -> String { dayFmt.string(from: d) + " 23:59:59" }
+}
+
+
+/// Endpoints here are not consistent about whether a list arrives wrapped as
+/// `{ list: […], total: n }` or as a bare array. Decoding only the wrapped form
+/// silently yields nothing for the other, which shows up as an empty screen
+/// rather than an error — so both are tried, and the wrapper is decoded as a
+/// struct (not as `[String: [T]]`, which fails the moment the object carries a
+/// scalar key like `total`).
+enum ListPayload {
+    private struct Wrapper<T: Decodable>: Decodable { let list: [T]? }
+
+    static func decode<T: Decodable>(_ type: T.Type, from decoder: Decoder) throws -> [T]? {
+        if let wrapped = try? Wrapper<T>(from: decoder) { return wrapped.list }
+        let c = try decoder.singleValueContainer()
+        return try? c.decode([T].self)
+    }
 }
