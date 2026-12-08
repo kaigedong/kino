@@ -86,6 +86,14 @@ struct RootView: View {
             }
 
             Section {
+                row(.favorites)
+                row(.search)
+                row(.trash)
+            } header: {
+                Text("我的")
+            }
+
+            Section {
                 row(.shared)
             } header: {
                 Text("协作")
@@ -155,6 +163,22 @@ struct RootView: View {
                 symbol: "tag",
                 emptyTitle: "还没有标签",
                 emptyDetail: model.errorText ?? "给照片打标签后，这里会按标签归集。"
+            )
+        case .favorites:
+            PhotoListSection(
+                photos: model.favorites,
+                symbol: "heart",
+                emptyTitle: "还没有收藏",
+                emptyDetail: "在飞牛里把照片加入收藏后，这里会列出来。"
+            )
+        case .search:
+            SearchView()
+        case .trash:
+            PhotoListSection(
+                photos: model.trash,
+                symbol: "trash",
+                emptyTitle: "回收站是空的",
+                emptyDetail: "删除的照片会先进回收站。"
             )
         case .places:
             CollectionView(

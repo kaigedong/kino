@@ -282,6 +282,20 @@ struct PlacePage: Decodable {
     init(from decoder: Decoder) throws { list = try ListPayload.decode(Place.self, from: decoder) }
 }
 
+// MARK: - Search filters
+
+struct SearchFilter: Decodable, Identifiable, Hashable {
+    let filterName: String?
+    let filterValues: [String]?
+
+    var id: String { filterName ?? UUID().uuidString }
+}
+
+struct SearchFilterPage: Decodable {
+    let list: [SearchFilter]?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(SearchFilter.self, from: decoder) }
+}
+
 // MARK: - Shares and account
 
 struct ShareLink: Decodable, Identifiable, Hashable {

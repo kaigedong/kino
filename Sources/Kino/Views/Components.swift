@@ -134,6 +134,133 @@ struct PhotoCell: View {
     }
 }
 
+// MARK: - Reusable photo wall
+//
+// Four surfaces (an ordinary album, search results, favourites and the bin) are
+// all "a list of photos shown by day". They differ only in where the list came
+// from, so the grouping and the justified rows live here once.
+
+/// One day: a header carrying the date (and age, when it is known), then the
+/// day's photos as justified rows.
+struct DayBlock: View {
+    let date: Date?
+    let label: String?
+    var age: String? = nil
+    var trailing: String? = nil
+    let photos: [Photo]
+    let client: FnOSClient
+    let onOpen: (Int) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(headline).font(Theme.section)
+                if let age {
+                    Text(age)
+                        .font(Theme.micro)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(.quaternary.opacity(0.55), in: .rect(cornerRadius: 4))
+                }
+                Spacer(minLength: 0)
+                if let trailing {
+                    Text(trailing).font(Theme.meta).foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, Theme.gutter)
+
+            JustifiedLayout {
+                ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
+                    PhotoCell(photo: photo, client: client) { onOpen(index) }
+                        .photoAspect(photo.aspect)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Theme.gutter)
+        }
+    }
+
+    private var headline: String {
+        if let label { return label }
+        guard let date else { return "—" }
+        return Self.headlineFormatter.string(from: date)
+    }
+
+    static let headlineFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEEE"
+        return f
+    }()
+}
+
+/// Groups a flat photo list into days, newest first, and keeps one index space
+/// across all of them so the viewer can step through the whole list rather than
+/// stopping at midnight.
+struct PhotoDayList: View {
+    let photos: [Photo]
+    let client: FnOSClient
+    var emptyNote: String = "没有可显示的照片"
+    let onOpen: ([Photo], Int) -> Void
+
+    private struct Group: Identifiable {
+        let id: String
+        let date: Date?
+        let items: [Photo]
+        let start: Int
+    }
+
+    private var groups: [Group] {
+        var order: [String] = []
+        var buckets: [String: [Photo]] = [:]
+        var dates: [String: Date?] = [:]
+
+        for p in photos {
+            let day = p.capturedAt.map { Calendar.current.startOfDay(for: $0) }
+            let key = day.map { "\($0.timeIntervalSince1970)" } ?? "unknown"
+            if buckets[key] == nil {
+                buckets[key] = []
+                dates[key] = day
+                order.append(key)
+            }
+            buckets[key]?.append(p)
+        }
+
+        var out: [Group] = []
+        var cursor = 0
+        for key in order {
+            let items = buckets[key] ?? []
+            out.append(Group(id: key, date: dates[key] ?? nil, items: items, start: cursor))
+            cursor += items.count
+        }
+        return out
+    }
+
+    var body: some View {
+        if photos.isEmpty {
+            Text(emptyNote)
+                .font(Theme.body)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 160)
+        } else {
+            LazyVStack(alignment: .leading, spacing: Theme.sectionGap) {
+                ForEach(groups) { g in
+                    DayBlock(
+                        date: g.date,
+                        label: nil,
+                        trailing: "\(g.items.count) 张",
+                        photos: g.items,
+                        client: client
+                    ) { local in
+                        onOpen(photos, g.start + local)
+                    }
+                }
+            }
+            .padding(.vertical, Theme.sectionGap)
+        }
+    }
+}
+
 /// A day of the timeline: a header that carries the date and, for a growth
 /// album, the age, then the day's photos as justified rows.
 struct DaySection: View {

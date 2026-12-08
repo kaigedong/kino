@@ -84,6 +84,36 @@ Task {
         return "\(a.count) 个地点 · 首个 \(a.first?.displayName ?? "?") (\(a.first?.count ?? 0) 张)"
     }
 
+    await step("收藏 is_collect=1") {
+        let p = try await client.gallery(limit: 5, favoritesOnly: true)
+        return "\(p.list?.count ?? 0) 张"
+    }
+
+    await step("关键词搜索") {
+        let p = try await client.gallery(limit: 5, keyword: "猫")
+        return "\(p.list?.count ?? 0) 张 (关键词 猫)"
+    }
+
+    await step("普通相册照片 album_id") {
+        let albums: AlbumListPage = try await client.albums()
+        guard let a = albums.list?.first(where: { !$0.isBabyAlbum }) ?? albums.list?.first else {
+            throw FnOSError.server(code: -1, msg: "没有相册")
+        }
+        let p = try await client.gallery(limit: 5, albumId: a.albumId)
+        return "\(a.name) → \(p.list?.count ?? 0) 张"
+    }
+
+    await step("回收站") {
+        let p = try await client.recycleBin(limit: 5)
+        return "\(p.list?.count ?? 0) 项"
+    }
+
+    await step("share_link/list") {
+        let p: ShareLinkPage = try await client.shareLinks()
+        let a = p.list ?? []
+        return "\(a.count) 条 · 首个 \(a.first?.name ?? "?")"
+    }
+
     await step("album_grant/list_to_me") {
         let p: AlbumListPage = try await client.grants()
         return "\(p.list?.count ?? 0) 个分享"

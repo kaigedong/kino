@@ -126,14 +126,41 @@ struct FnOSClient {
         try await get("/p/api/v1/gallery/timeline", [("lan", "zh-CN")])
     }
 
-    /// `start_time` / `end_time` with underscores, and `mode=index` — the
-    /// camelCase spelling the album endpoints use is rejected with
-    /// `code 400 invalid params` here.
-    func gallery(from: String, to: String, limit: Int = 600, offset: Int = 0) async throws -> GalleryPage {
-        try await get("/p/api/v1/gallery/getList", [
+    /// One endpoint covers the whole read surface: a date window, one album, the
+    /// favourites filter and a keyword search are all the same query with an
+    /// extra parameter. `start_time` / `end_time` take underscores and
+    /// `mode=index` is required; the camelCase the album endpoints use is
+    /// rejected here with `code 400 invalid params`.
+    func gallery(
+        from: String = "2000:01:01 00:00:00",
+        to: String = "2030:12:31 23:59:59",
+        limit: Int = 600,
+        offset: Int = 0,
+        albumId: Int? = nil,
+        keyword: String? = nil,
+        favoritesOnly: Bool = false
+    ) async throws -> GalleryPage {
+        var q: [(String, String)] = [
             ("start_time", from), ("end_time", to),
             ("limit", "\(limit)"), ("offset", "\(offset)"), ("mode", "index"),
+        ]
+        if let albumId { q.append(("album_id", "\(albumId)")) }
+        if let keyword, !keyword.isEmpty { q.append(("keyword", keyword)) }
+        if favoritesOnly { q.append(("is_collect", "1")) }
+        return try await get("/p/api/v1/gallery/getList", q)
+    }
+
+    /// The bin keeps the same photo shape as the library, plus `createdAt`.
+    func recycleBin(limit: Int = 300, offset: Int = 0) async throws -> GalleryPage {
+        try await get("/p/api/v1/recycle-bin/list", [
+            ("start_time", "2000:01:01 00:00:00"), ("end_time", "2030:12:31 23:59:59"),
+            ("limit", "\(limit)"), ("offset", "\(offset)"), ("mode", "index"),
         ])
+    }
+
+    /// The fields the server will accept as search filters, with their values.
+    func searchFilters() async throws -> SearchFilterPage {
+        try await get("/p/api/v1/search/filterlist", [("show_shooting_information", "1")])
     }
 
     func albumDay(albumId: Int, from: String, to: String, limit: Int = 600) async throws -> GalleryPage {

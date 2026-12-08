@@ -10,7 +10,7 @@ struct AlbumDetailView: View {
     let album: Album
 
     @State private var days: [TimelineDay] = []
-    @State private var meta: AlbumItemPage?
+    @State private var photos: [Photo] = []
     @State private var loading = true
     @State private var note: String?
 
@@ -21,11 +21,20 @@ struct AlbumDetailView: View {
 
                 if loading {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 160)
-                } else if !days.isEmpty, let client = model.client {
+                } else if album.isBabyAlbum, !days.isEmpty, let client = model.client {
+                    // A growth album has its own timeline service that carries
+                    // the child's age per day.
                     ForEach(days) { day in
-                        AlbumDaySection(day: day, albumId: album.albumId, client: client) { photos, index in
-                            model.open(photos, at: index)
+                        AlbumDaySection(day: day, albumId: album.albumId, client: client) { list, index in
+                            model.open(list, at: index)
                         }
+                    }
+                } else if !photos.isEmpty, let client = model.client {
+                    // An ordinary album lists its photos through the gallery
+                    // endpoint scoped by album_id — one endpoint for every
+                    // listing in the app.
+                    PhotoDayList(photos: photos, client: client, emptyNote: "这个相册是空的") { list, index in
+                        model.open(list, at: index)
                     }
                 } else if let note {
                     Text(note)

@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 enum LibrarySection: String, CaseIterable, Identifiable {
-    case photos, albums, people, scenes, tags, places, shared
+    case photos, albums, people, scenes, tags, places, shared, favorites, search, trash
     var id: String { rawValue }
 
     var title: String {
@@ -14,6 +14,9 @@ enum LibrarySection: String, CaseIterable, Identifiable {
         case .tags: return "标签"
         case .places: return "地点"
         case .shared: return "分享给我"
+        case .favorites: return "收藏"
+        case .search: return "搜索"
+        case .trash: return "回收站"
         }
     }
 
@@ -26,6 +29,9 @@ enum LibrarySection: String, CaseIterable, Identifiable {
         case .tags: return "tag"
         case .places: return "mappin.and.ellipse"
         case .shared: return "person.2"
+        case .favorites: return "heart"
+        case .search: return "magnifyingglass"
+        case .trash: return "trash"
         }
     }
 }
@@ -65,6 +71,11 @@ final class AppModel {
     var tags: [Tag] = []
     var places: [Place] = []
     var scenes: [SmartCategory] = []
+    var favorites: [Photo] = []
+    var trash: [Photo] = []
+    var searchResults: [Photo] = []
+    var searchQuery: String = ""
+    var shareLinks: [ShareLink] = []
 
     var isBusy = false
     var errorText: String?
@@ -122,6 +133,7 @@ final class AppModel {
         timeline = []; photosByDay = [:]; albums = []; people = []
         tags = []; places = []; scenes = []
         viewerPhotos = []; viewerIndex = nil; openAlbum = nil; playingVideo = nil
+        favorites = []; trash = []; searchResults = []; shareLinks = []
         errorText = nil; statusLine = ""
     }
 
@@ -155,7 +167,54 @@ final class AppModel {
             case .shared:
                 let page: AlbumListPage = try await client.grants()
                 albums = page.list ?? []
+            case .favorites:
+                let page = try await client.gallery(limit: 500, favoritesOnly: true)
+                favorites = page.list ?? []
+            case .trash:
+                let page = try await client.recycleBin()
+                trash = page.list ?? []
+            case .search:
+                break   // driven by the query, not by opening the section
             }
+        } catch {
+            errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    /// `gallery/getList` answers a keyword search on the same endpoint it uses
+    /// for everything else; there is no separate search service to call.
+    func runSearch() async {
+        guard let client else { return }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { searchResults = []; return }
+        isBusy = true
+        errorText = nil
+        defer { isBusy = false }
+        do {
+            let page = try await client.gallery(limit: 500, keyword: q)
+            searchResults = page.list ?? []
+        } catch {
+            errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    /// Ordinary albums list their photos through the gallery endpoint scoped by
+    /// `album_id`; only a growth album has its own timeline service.
+    func albumPhotos(_ album: Album) async -> [Photo] {
+        guard let client else { return [] }
+        do {
+            let page = try await client.gallery(limit: 600, albumId: album.albumId)
+            return page.list ?? []
+        } catch {
+            return []
+        }
+    }
+
+    func loadShareLinks() async {
+        guard let client else { return }
+        do {
+            let page = try await client.shareLinks()
+            shareLinks = page.list ?? []
         } catch {
             errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
         }
