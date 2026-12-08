@@ -5,15 +5,23 @@ import SwiftUI
 struct RootView: View {
     @Environment(TimelineStore.self) private var store
 
-    @State private var viewing: Photo?
+    /// The viewer steps through a whole day, so it is handed the day rather than
+    /// one photograph. Keeping the list here also means closing and reopening
+    /// does not refetch it.
+    @State private var viewingDay: [Photo] = []
+    @State private var viewingIndex: Int?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             content
 
-            if let viewing, let client = store.client {
-                ViewerScreen(photo: viewing, client: client) { self.viewing = nil }
+            if let viewingIndex, !viewingDay.isEmpty, let client = store.client {
+                ViewerScreen(
+                    photos: viewingDay,
+                    startIndex: viewingIndex,
+                    client: client
+                ) { self.viewingIndex = nil }
             }
         }
         .task {
@@ -24,7 +32,13 @@ struct RootView: View {
             // without a remote. Debug builds only.
             if ProcessInfo.processInfo.environment["KINO_OPEN"] == "1",
                let photo = await store.newestPhoto() {
-                viewing = photo
+                viewingDay = [photo]
+                viewingIndex = 0
+            } else if let raw = ProcessInfo.processInfo.environment["KINO_OPEN"],
+                      let n = Int(raw), n > 1,
+                      let day = await store.newestDayPhotos() {
+                viewingDay = day
+                viewingIndex = 0
             }
             #endif
         }
@@ -49,7 +63,10 @@ struct RootView: View {
                     client: client,
                     serverLabel: store.serverLabel,
                     dayCount: store.dayCount,
-                    onOpen: { viewing = $0 }
+                    onOpen: { photos, position in
+                        viewingDay = photos
+                        viewingIndex = position
+                    }
                 )
             }
 

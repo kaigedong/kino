@@ -2,13 +2,15 @@ import SwiftUI
 
 /// The sign-in screen.
 ///
-/// Three fields and a button. The button really calls `SignInService`, which
-/// really throws until the fnOS login endpoint is known — nothing here reports a
-/// success that did not happen.
+/// Host, port, account, password. The host has no default on purpose: a wrong
+/// one silently pointing at another box is worse than an empty field. The port
+/// does, because the alternative is asking a person with a remote to type 5667
+/// every time.
 struct SignInView: View {
     @Environment(TimelineStore.self) private var store
 
-    @State private var server = "https://192.168.x.x:5667"
+    @State private var host = ""
+    @State private var port = "5667"
     @State private var account = ""
     @State private var password = ""
     @State private var errorText: String?
@@ -24,7 +26,10 @@ struct SignInView: View {
                     Text("你的飞牛相册，在电视上。").font(TVTheme.body).foregroundStyle(.secondary)
                 }
 
-                field("服务器地址", text: $server, prompt: "https://192.168.x.x:5667")
+                HStack(alignment: .bottom, spacing: 16) {
+                    field("地址", text: $host, prompt: "192.168.x.x")
+                    field("端口", text: $port, prompt: "5667").frame(width: 160)
+                }
                 field("账号", text: $account, prompt: "fnOS 账号")
                 field("密码", text: $password, prompt: "密码", secure: true)
 
@@ -42,7 +47,7 @@ struct SignInView: View {
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
-                .disabled(busy)
+                .disabled(busy || !canSubmit)
             }
             .padding(48)
             .frame(width: 720, alignment: .leading)
@@ -53,12 +58,34 @@ struct SignInView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var base: URL? {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = port.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty, let n = Int(p), (1...65535).contains(n) else { return nil }
+        return URL(string: "https://\(h):\(p)")
+    }
+
+    private var canSubmit: Bool {
+        base != nil
+            && !account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !password.isEmpty
+            && !busy
+    }
+
     private func submit() async {
         busy = true
         errorText = nil
         defer { busy = false }
+        guard let base else {
+            errorText = "地址或端口不对"
+            return
+        }
         do {
-            let client = try await SignInService.signIn(server: server, account: account, password: password)
+            let client = try await SignInService.signIn(
+                server: base.absoluteString, account: account, password: password)
+            // The password has done its job; dropping it keeps it out of later
+            // state.
+            password = ""
             await store.adopt(client)
         } catch {
             errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)

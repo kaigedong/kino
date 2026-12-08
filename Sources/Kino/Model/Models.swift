@@ -60,6 +60,13 @@ struct Photo: Decodable, Identifiable, Hashable {
 
     var isFavorite: Bool { isCollect == 1 }
 
+    /// A Live Photo. The marker is the shipped `videoUrl`, not `isLive`: the
+    /// server sets that field for a still whose motion clip it will serve, and
+    /// it is the only signal that matches the 244 real live photos exactly.
+    var isLivePhoto: Bool {
+        !isVideo && (additional?.thumbnail?.videoUrl?.isEmpty == false)
+    }
+
     /// Width over height, guarded: the layout needs a number, never a crash.
     var aspect: CGFloat {
         let w = width ?? 0, h = height ?? 0

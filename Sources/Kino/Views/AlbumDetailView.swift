@@ -170,7 +170,7 @@ struct VideoSheet: View {
             .padding(14)
 
             if let player {
-                VideoPlayer(player: player)
+                PlayerSurface(player: player)
                     .frame(minWidth: 760, minHeight: 480)
             } else {
                 ProgressView().frame(minWidth: 760, minHeight: 480)

@@ -138,6 +138,12 @@ struct PhotoCell: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
+                if photo.isLivePhoto {
+                    LiveBadge()
+                        .padding(6)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
                 if photo.isRaw == true {
                     Text("RAW")
                         .font(.system(size: 8, weight: .heavy))
@@ -380,5 +386,24 @@ struct DaySection: View {
             photos = []
         }
         loaded = true
+    }
+}
+
+
+/// The Live Photo mark: a small dark disc with concentric rings, the same idea
+/// the source app uses. Kept as its own view because the TV grid needs the same
+/// mark at a different size.
+struct LiveBadge: View {
+    var size: CGFloat = 16
+
+    var body: some View {
+        ZStack {
+            Circle().fill(.black.opacity(0.55))
+            Image(systemName: "livephoto")
+                .font(.system(size: size * 0.62, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }

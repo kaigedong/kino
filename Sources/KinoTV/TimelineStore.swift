@@ -136,6 +136,14 @@ final class TimelineStore {
 
     #if DEBUG
     /// Verification aid for the simulator build only.
+    /// The whole newest day, so a verification run can open the viewer with a
+    /// list behind it and exercise stepping.
+    func newestDayPhotos() async -> [Photo]? {
+        guard let day = months.first?.days.first else { return nil }
+        let list = await photos(for: day)
+        return list.isEmpty ? nil : list
+    }
+
     func newestPhoto() async -> Photo? {
         guard let day = months.first?.days.first else { return nil }
         return await photos(for: day).first

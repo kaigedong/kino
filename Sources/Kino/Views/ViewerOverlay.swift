@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 /// The full-screen viewer. It carries only what a person needs while looking at
@@ -16,6 +17,13 @@ struct ViewerOverlay: View {
 
     @State private var chrome = true
 
+    /// A Live Photo's motion clip plays once when it comes into view and then
+    /// gives way to the still. The proxy has to outlive the body, so both it and
+    /// the player are held here rather than built inline.
+    @State private var motionProxy: StreamProxy?
+    @State private var motionPlayer: AVPlayer?
+    @State private var showingMotion = false
+
     private var photo: Photo { photos[min(index, photos.count - 1)] }
 
     var body: some View {
@@ -23,9 +31,16 @@ struct ViewerOverlay: View {
             Color.black.ignoresSafeArea()
                 .onTapGesture { withAnimation(Theme.spring) { chrome.toggle() } }
 
-            Thumbnail(path: photo.originalPath(client), client: client, contentMode: .fit)
-                .ignoresSafeArea()
-                .padding(40)
+            if let motionPlayer, showingMotion {
+                MotionSurface(player: motionPlayer)
+                    .ignoresSafeArea()
+                    .padding(40)
+                    .transition(.opacity)
+            } else {
+                Thumbnail(path: photo.originalPath(client), client: client, contentMode: .fit)
+                    .ignoresSafeArea()
+                    .padding(40)
+            }
 
             VStack {
                 HStack {
@@ -103,6 +118,38 @@ struct ViewerOverlay: View {
             .animation(Theme.spring, value: chrome)
         }
         .transition(.opacity)
+        .task(id: photo.id) { await playMotionIfLive() }
+        .onDisappear { stopMotion() }
+    }
+
+    /// The server exposes a Live Photo's motion at the same stream path a video
+    /// uses, and only for stills that actually have one, so no extra probe is
+    /// needed to know whether to try.
+    private func playMotionIfLive() async {
+        stopMotion()
+        guard photo.isLivePhoto else { return }
+
+        let proxy = motionProxy ?? StreamProxy(client: client)
+        guard proxy.start(), let url = proxy.url(for: photo.videoPath(client)) else { return }
+        motionProxy = proxy
+
+        let player = AVPlayer(url: url)
+        motionPlayer = player
+        withAnimation(.easeOut(duration: 0.18)) { showingMotion = true }
+        player.play()
+
+        for await _ in NotificationCenter.default.notifications(
+            named: .AVPlayerItemDidPlayToEndTime,
+            object: player.currentItem) {
+            break
+        }
+        withAnimation(.easeOut(duration: 0.3)) { showingMotion = false }
+    }
+
+    private func stopMotion() {
+        motionPlayer?.pause()
+        motionPlayer = nil
+        showingMotion = false
     }
 
     private func navButton(_ symbol: String, action: @escaping () -> Void) -> some View {

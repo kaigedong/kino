@@ -287,7 +287,20 @@ final class AppModel {
                     let first = try await client.gallery(
                         from: FnOSDate.startOfDay(date), to: FnOSDate.endOfDay(date))
                     if let list = first.list, !list.isEmpty {
-                        if env == "1" {
+                        if env == "video" {
+                            // Smallest video in the newest few days: the point is
+                            // to reach the player quickly, not to watch.
+                            var pool: [Photo] = []
+                            for day in timeline.prefix(6) {
+                                guard let d = day.date else { continue }
+                                let page = try await client.gallery(
+                                    from: FnOSDate.startOfDay(d), to: FnOSDate.endOfDay(d))
+                                pool.append(contentsOf: (page.list ?? []).filter { $0.isVideo })
+                            }
+                            if let smallest = pool.min(by: { ($0.fileSize ?? .max) < ($1.fileSize ?? .max) }) {
+                                playingVideo = smallest
+                            }
+                        } else if env == "1" {
                             open(list, at: 0)
                         } else if let n = Int(env) {
                             // KINO_OPEN=<n> starts in selection mode with the
