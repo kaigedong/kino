@@ -300,8 +300,9 @@ struct PhotoDayList: View {
     }
 }
 
-/// A day of the timeline: a header that carries the date and, for a growth
-/// album, the age, then the day's photos as justified rows.
+/// A day of the timeline: a header that carries the date, then the day's photos
+/// as justified rows. The age badge belongs to a growth album, which has its own
+/// day type (`AlbumDaySection`); the general timeline has no ages.
 struct DaySection: View {
     let day: TimelineDay
     let client: FnOSClient
@@ -324,13 +325,6 @@ struct DaySection: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(day.date.map { Self.dayFormatter.string(from: $0) } ?? "\(day.month)月\(day.day)日")
                     .font(Theme.section)
-                if let age = day.ageLabel {
-                    Text(age)
-                        .font(Theme.micro)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(.quaternary.opacity(0.55), in: .rect(cornerRadius: 4))
-                }
                 Spacer(minLength: 0)
                 if let n = day.itemCount, n > 0 {
                     Text("\(n) 张").font(Theme.meta).foregroundStyle(.tertiary)
