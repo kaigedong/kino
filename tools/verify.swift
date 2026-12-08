@@ -84,6 +84,21 @@ Task {
         return "\(a.count) 个地点 · 首个 \(a.first?.displayName ?? "?") (\(a.first?.count ?? 0) 张)"
     }
 
+    await step("收藏往返（真实写操作）") {
+        let page = try await client.gallery(limit: 1)
+        guard let p = page.list?.first else { throw FnOSError.server(code: -1, msg: "没有照片") }
+        try await client.setFavorite([p.id], on: true)
+        let after = try await client.gallery(limit: 5, favoritesOnly: true)
+        try await client.setFavorite([p.id], on: false)
+        let back = try await client.gallery(limit: 5, favoritesOnly: true)
+        return "收藏后 \(after.list?.count ?? 0) 张 → 取消后 \(back.list?.count ?? 0) 张（照片 \(p.id)）"
+    }
+
+    await step("AI 搜索 (POST 签名)") {
+        let p = try await client.magicSearch("海边的日落")
+        return "\(p.list?.count ?? 0) 张 · 返回 code 0"
+    }
+
     await step("收藏 is_collect=1") {
         let p = try await client.gallery(limit: 5, favoritesOnly: true)
         return "\(p.list?.count ?? 0) 张"

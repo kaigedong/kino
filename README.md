@@ -64,11 +64,22 @@ tools/
 - **查看器**：全屏、`←` `→` 翻页、`esc` 返回、文件名 / 时间 / 尺寸 / 体积
 - **视频**：交给系统播放器，带上会话 cookie 与签名
 
-## 只能读的部分
+## 写操作
 
-飞牛对 POST 强制要求签名，而 POST 的规范化串还没解出来（GET 已确证）。
-所以上传、删除、收藏、新建相册、创建分享、多选批量这些**写操作尚未实现**。
-`PROGRESS.md` 里有一张读写对照表。
+POST 的签名已破解：`payload = md5(原始 body 字节)`，其余与 GET 相同。
+所以收藏、移到回收站、恢复、彻底删除、清空回收站、AI 描述搜索都已可用，
+并且用一次真实可逆的收藏往返验证过。
+
+还没做：上传（multipart）、新建/加入相册的界面、多选批量、创建分享。
+详见 `PROGRESS.md`。
+
+## 验证用的调试开关（仅 DEBUG 构建）
+
+```bash
+KINO_COOKIE="osrt=…; ost=…" KINO_SECTION=trash KINO_OPEN=1 ./build/Kino.app/Contents/MacOS/Kino
+```
+
+`KINO_COOKIE` 预填会话，`KINO_SECTION` 指定初始分区，`KINO_OPEN=1` 直接打开最新一天的第一张照片。
 
 ## 还没做
 

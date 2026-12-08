@@ -6,8 +6,13 @@ struct ViewerOverlay: View {
     let photos: [Photo]
     let index: Int
     let client: FnOSClient
+    let context: AppModel.ViewerContext
     let onStep: (Int) -> Void
     let onClose: () -> Void
+    let onFavorite: (Photo) -> Void
+    let onTrash: (Photo) -> Void
+    let onRestore: (Photo) -> Void
+    let onDeleteForever: (Photo) -> Void
 
     @State private var chrome = true
 
@@ -65,6 +70,22 @@ struct ViewerOverlay: View {
                         }
                         Spacer()
                         HStack(spacing: 8) {
+                            if context == .library {
+                                // The heart shows the state the server holds, not
+                                // a local toggle, so a failed write is visible.
+                                navButton(photo.isFavorite ? "heart.fill" : "heart") {
+                                    onFavorite(photo)
+                                }
+                                .help(photo.isFavorite ? "取消收藏" : "收藏")
+                                navButton("trash") { onTrash(photo) }
+                                    .help("移到回收站")
+                            } else {
+                                navButton("arrow.uturn.backward") { onRestore(photo) }
+                                    .help("恢复")
+                                navButton("trash.slash") { onDeleteForever(photo) }
+                                    .help("彻底删除")
+                            }
+                            Divider().frame(height: 16).opacity(0.4)
                             navButton("chevron.left") { onStep(-1) }
                                 .disabled(index == 0)
                                 .keyboardShortcut(.leftArrow, modifiers: [])

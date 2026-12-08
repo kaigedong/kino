@@ -87,6 +87,62 @@ struct FnOSClient {
         return data
     }
 
+    // MARK: - Writes
+    //
+    // A POST is signed the same way as a GET except that the payload hash is
+    // `md5(body)`: the exact bytes on the wire, not a re-serialisation and not a
+    // quoted JSON string. Verified against a captured `magic-search/do` request,
+    // which is what unblocked every write in this app.
+
+    private func signedPost(_ path: String, body: Data) -> URLRequest? {
+        guard let url = url(path) else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(Signer.authx(path: path, body: body, method: "POST"), forHTTPHeaderField: "authx")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.httpBody = body
+        return req
+    }
+
+    /// Most write endpoints answer with `data: null` and only the code matters.
+    func postVoid(_ path: String, json: [String: Any] = [:]) async throws {
+        let data = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
+        guard let req = signedPost(path, body: data) else { throw FnOSError.badURL }
+        let (resp, http) = try await sendRaw(req)
+        let _: Empty = try Self.checkEnvelope(resp, http)
+    }
+
+    func post<T: Decodable>(_ path: String, json: [String: Any] = [:]) async throws -> T {
+        let data = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
+        guard let req = signedPost(path, body: data) else { throw FnOSError.badURL }
+        let (resp, http) = try await sendRaw(req)
+        return try Self.checkEnvelope(resp, http)
+    }
+
+    private func sendRaw(_ req: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
+        if http.statusCode == 401 { throw FnOSError.unauthorized }
+        guard http.statusCode == 200 else { throw FnOSError.http(http.statusCode) }
+        return (data, http)
+    }
+
+    private struct CodeOnly: Decodable { let code: Int; let msg: String? }
+
+    private static func checkEnvelope<T: Decodable>(_ data: Data, _ http: HTTPURLResponse) throws -> T {
+        let bare = try? decoder.decode(CodeOnly.self, from: data)
+        if let bare, bare.code != 0 { throw FnOSError.server(code: bare.code, msg: bare.msg ?? "") }
+        if T.self == Empty.self { return Empty() as! T }
+        guard let env = try? decoder.decode(Envelope<T>.self, from: data) else {
+            throw FnOSError.decoding("无法解析响应")
+        }
+        if env.code != 0 { throw FnOSError.server(code: env.code, msg: env.msg ?? "") }
+        guard let payload = env.data else { throw FnOSError.decoding("data 为空") }
+        return payload
+    }
+
     private func send<T: Decodable>(_ req: URLRequest) async throws -> T {
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
@@ -159,6 +215,47 @@ struct FnOSClient {
     }
 
     /// The fields the server will accept as search filters, with their values.
+    // MARK: - Write endpoints
+    //
+    // Paths and bodies read out of the shipped bundle rather than guessed.
+
+    func setFavorite(_ ids: [Int], on: Bool) async throws {
+        try await postVoid(on ? "/p/api/v1/preview/collect" : "/p/api/v1/preview/collect/cancel",
+                           json: ["ids": ids])
+    }
+
+    func moveToTrash(_ ids: [Int]) async throws {
+        try await postVoid("/p/api/v1/recycle-bin/add", json: ["ids": ids])
+    }
+
+    func restoreFromTrash(_ ids: [Int]) async throws {
+        try await postVoid("/p/api/v1/recycle-bin/restore", json: ["ids": ids])
+    }
+
+    func deleteForever(_ ids: [Int]) async throws {
+        try await postVoid("/p/api/v1/recycle-bin/delete", json: ["ids": ids])
+    }
+
+    func cleanTrash() async throws {
+        try await postVoid("/p/api/v1/recycle-bin/clean-all")
+    }
+
+    func createAlbum(name: String, ids: [Int]) async throws {
+        try await postVoid("/p/api/v1/album/create", json: ["album_name": name, "ids": ids])
+    }
+
+    func addToAlbum(ids: [Int], albumId: Int, albumName: String) async throws {
+        try await postVoid("/p/api/v1/gallery/addTo/album",
+                           json: ["ids": ids, "album_id": albumId, "album_name": albumName])
+    }
+
+    /// Natural-language search. The web app calls this "AI 搜索"; the keyword is
+    /// a sentence, not a filename.
+    func magicSearch(_ keyword: String) async throws -> GalleryPage {
+        try await post("/p/api/v1/magic-search/do",
+                       json: ["keyword": keyword, "antiFilters": [String]()])
+    }
+
     func searchFilters() async throws -> SearchFilterPage {
         try await get("/p/api/v1/search/filterlist", [("show_shooting_information", "1")])
     }

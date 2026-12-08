@@ -6,24 +6,44 @@ import SwiftUI
 struct SearchView: View {
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
+    @State private var mode: Mode = .keyword
+
+    /// Two different questions, two different verbs. A keyword is a filename or
+    /// a tag and is a GET on the gallery endpoint; a sentence is a description
+    /// and is a POST to the AI service. Keeping them in one field would hide
+    /// that they are different requests.
+    enum Mode: String, CaseIterable { case keyword, ai
+        var title: String { self == .keyword ? "关键词" : "AI 描述" }
+    }
 
     var body: some View {
         @Bindable var model = model
 
         VStack(spacing: 0) {
+            Picker("", selection: $mode) {
+                ForEach(Mode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 220)
+            .padding(.top, Theme.gutter)
+
             HStack(spacing: 9) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                TextField("搜索文件名、标签、地点", text: $model.searchQuery)
+                TextField(mode == .keyword ? "搜索文件名、标签、地点" : "描述你要找的照片，例如「海边的日落」",
+                          text: mode == .keyword ? $model.searchQuery : $model.aiQuery)
                     .textFieldStyle(.plain)
                     .font(Theme.body)
                     .focused($focused)
-                    .onSubmit { Task { await model.runSearch() } }
-                if !model.searchQuery.isEmpty {
+                    .onSubmit { submit() }
+                if !currentQuery.isEmpty {
                     Button {
                         model.searchQuery = ""
+                        model.aiQuery = ""
                         model.searchResults = []
+                        model.aiResults = []
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
@@ -40,28 +60,41 @@ struct SearchView: View {
 
             if model.isBusy {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 200)
-            } else if model.searchResults.isEmpty {
+            } else if results.isEmpty {
                 EmptyState(
-                    symbol: "magnifyingglass",
-                    title: model.searchQuery.isEmpty ? "搜索你的相册" : "没有匹配的照片",
+                    symbol: mode == .keyword ? "magnifyingglass" : "sparkles",
+                    title: currentQuery.isEmpty ? "搜索你的相册" : "没有匹配的照片",
                     detail: model.errorText
-                        ?? (model.searchQuery.isEmpty
-                            ? "输入关键词后按回车。服务器按文件名、标签和地点匹配。"
-                            : "换一个关键词试试。")
+                        ?? (currentQuery.isEmpty
+                            ? (mode == .keyword
+                                ? "输入关键词后按回车。服务器按文件名、标签和地点匹配。"
+                                : "用一句话描述画面，服务器按图像内容匹配。")
+                            : "换一种说法试试。")
                 )
             } else if let client = model.client {
                 ScrollView {
-                    PhotoDayList(
-                        photos: model.searchResults,
-                        client: client,
-                        emptyNote: "没有匹配的照片"
-                    ) { photos, index in
+                    PhotoDayList(photos: results, client: client, emptyNote: "没有匹配的照片") { photos, index in
                         model.open(photos, at: index)
                     }
                 }
             }
         }
         .onAppear { focused = true }
+    }
+
+    private var currentQuery: String {
+        (mode == .keyword ? model.searchQuery : model.aiQuery)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var results: [Photo] {
+        mode == .keyword ? model.searchResults : model.aiResults
+    }
+
+    private func submit() {
+        Task {
+            if mode == .keyword { await model.runSearch() } else { await model.runAISearch() }
+        }
     }
 }
 
@@ -72,7 +105,7 @@ struct PhotoListSection: View {
     let symbol: String
     let emptyTitle: String
     let emptyDetail: String
-    var showsDeleteDate = false
+    var context: AppModel.ViewerContext = .library
 
     var body: some View {
         Group {
@@ -81,7 +114,7 @@ struct PhotoListSection: View {
             } else if let client = model.client {
                 ScrollView {
                     PhotoDayList(photos: photos, client: client, emptyNote: "没有照片") { list, index in
-                        model.open(list, at: index)
+                        model.open(list, at: index, context: context)
                     }
                 }
             }

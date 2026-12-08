@@ -76,6 +76,14 @@ final class AppModel {
     var searchResults: [Photo] = []
     var searchQuery: String = ""
     var shareLinks: [ShareLink] = []
+    var aiResults: [Photo] = []
+    var aiQuery: String = ""
+    var toast: String?
+
+    /// What the viewer is looking at, so it can offer the right actions: the
+    /// same photograph needs 移到回收站 in the library and 恢复 in the bin.
+    enum ViewerContext { case library, trash }
+    var viewerContext: ViewerContext = .library
 
     var isBusy = false
     var errorText: String?
@@ -149,6 +157,18 @@ final class AppModel {
             case .photos:
                 let page: TimelinePage = try await client.galleryTimeline()
                 timeline = page.list ?? []
+                #if DEBUG
+                // Verification aid: opens the newest day's first photo so the
+                // viewer can be inspected without clicking. Debug builds only.
+                if ProcessInfo.processInfo.environment["KINO_OPEN"] == "1",
+                   let day = timeline.first, let date = day.date {
+                    let first = try await client.gallery(
+                        from: FnOSDate.startOfDay(date), to: FnOSDate.endOfDay(date))
+                    if let list = first.list, !list.isEmpty {
+                        open(list, at: 0)
+                    }
+                }
+                #endif
             case .albums:
                 let page: AlbumListPage = try await client.albums()
                 albums = page.list ?? []
@@ -176,6 +196,24 @@ final class AppModel {
             case .search:
                 break   // driven by the query, not by opening the section
             }
+        } catch {
+            errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    /// Natural-language search: the web app calls it AI 搜索 and it is a POST,
+    /// unlike the keyword search which is the same gallery endpoint as
+    /// everything else.
+    func runAISearch() async {
+        guard let client else { return }
+        let q = aiQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { aiResults = []; return }
+        isBusy = true
+        errorText = nil
+        defer { isBusy = false }
+        do {
+            let page = try await client.magicSearch(q)
+            aiResults = page.list ?? []
         } catch {
             errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
         }
@@ -242,15 +280,89 @@ final class AppModel {
 
     // MARK: - Viewer
 
-    func open(_ photos: [Photo], at index: Int) {
+    func open(_ photos: [Photo], at index: Int, context: ViewerContext = .library) {
         // A video is not something to look at in a still viewer; hand it to the
         // player instead of opening a frame of it.
         if photos.indices.contains(index), photos[index].isVideo {
             playingVideo = photos[index]
             return
         }
+        viewerContext = context
         viewerPhotos = photos
         viewerIndex = index
+    }
+
+    // MARK: - Writes
+
+    /// Every write refreshes the section that is on screen. Without that the
+    /// photograph stays where it was after being trashed, which reads as the
+    /// action having failed.
+    private func afterWrite(_ note: String) async {
+        toast = note
+        await load(section)
+        if section == .photos { photosByDay = [:] }
+    }
+
+    func toggleFavorite(_ photo: Photo) async {
+        guard let client else { return }
+        let turnOn = !photo.isFavorite
+        do {
+            try await client.setFavorite([photo.id], on: turnOn)
+            await afterWrite(turnOn ? "已收藏" : "已取消收藏")
+            if viewerIndex != nil {
+                // Re-read the list the viewer is stepping through so the heart
+                // reflects the server instead of a local guess.
+                if let i = viewerIndex, viewerPhotos.indices.contains(i) {
+                    let same = viewerPhotos[i].id == photo.id
+                    if same { viewerPhotos[i] = photo.withFavorite(turnOn) }
+                }
+            }
+        } catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    func moveToTrash(_ photo: Photo) async {
+        guard let client else { return }
+        do {
+            try await client.moveToTrash([photo.id])
+            closeViewer()
+            await afterWrite("已移到回收站")
+        } catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    func restore(_ photo: Photo) async {
+        guard let client else { return }
+        do {
+            try await client.restoreFromTrash([photo.id])
+            closeViewer()
+            await afterWrite("已恢复")
+        } catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    func deleteForever(_ photo: Photo) async {
+        guard let client else { return }
+        do {
+            try await client.deleteForever([photo.id])
+            closeViewer()
+            await afterWrite("已彻底删除")
+        } catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    func cleanTrash() async {
+        guard let client else { return }
+        do {
+            try await client.cleanTrash()
+            await afterWrite("回收站已清空")
+        } catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
     }
 
     func closeViewer() { viewerIndex = nil }

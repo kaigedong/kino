@@ -131,6 +131,10 @@ struct PhotoCell: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help(photo.fileName ?? "")
+        // A grid of unlabelled buttons is unusable with VoiceOver, and an
+        // accessibility label is also what makes the cell addressable at all.
+        .accessibilityLabel(Text(photo.fileName ?? (photo.isVideo ? "视频" : "照片")))
+        .accessibilityHint(Text(photo.isVideo ? "播放视频" : "打开查看器"))
     }
 }
 

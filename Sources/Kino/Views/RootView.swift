@@ -40,8 +40,13 @@ struct RootView: View {
                     photos: model.viewerPhotos,
                     index: index,
                     client: client,
+                    context: model.viewerContext,
                     onStep: { model.step($0) },
-                    onClose: { withAnimation(Theme.spring) { model.closeViewer() } }
+                    onClose: { withAnimation(Theme.spring) { model.closeViewer() } },
+                    onFavorite: { p in Task { await model.toggleFavorite(p) } },
+                    onTrash: { p in Task { await model.moveToTrash(p) } },
+                    onRestore: { p in Task { await model.restore(p) } },
+                    onDeleteForever: { p in Task { await model.deleteForever(p) } }
                 )
                 .zIndex(10)
             }
@@ -178,7 +183,8 @@ struct RootView: View {
                 photos: model.trash,
                 symbol: "trash",
                 emptyTitle: "回收站是空的",
-                emptyDetail: "删除的照片会先进回收站。"
+                emptyDetail: "删除的照片会先进回收站。",
+                context: .trash
             )
         case .places:
             CollectionView(
@@ -195,6 +201,16 @@ struct RootView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        if model.section == .trash, !model.trash.isEmpty {
+            ToolbarItem(placement: .primaryAction) {
+                Button(role: .destructive) {
+                    Task { await model.cleanTrash() }
+                } label: {
+                    Label("清空回收站", systemImage: "trash.slash")
+                }
+                .help("彻底删除回收站里的所有照片")
+            }
+        }
         ToolbarItem(placement: .primaryAction) {
             Button {
                 Task { await model.load(model.section) }

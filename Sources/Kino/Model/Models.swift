@@ -282,6 +282,9 @@ struct PlacePage: Decodable {
     init(from decoder: Decoder) throws { list = try ListPayload.decode(Place.self, from: decoder) }
 }
 
+/// Marks a response whose `data` is not interesting — the code is the answer.
+struct Empty: Decodable {}
+
 // MARK: - Search filters
 
 struct SearchFilter: Decodable, Identifiable, Hashable {
@@ -370,6 +373,17 @@ enum ListPayload {
 
 
 extension Photo {
+    /// A copy with the favourite flag flipped, so the viewer can show the state
+    /// the server just accepted without a second round trip.
+    func withFavorite(_ on: Bool) -> Photo {
+        Photo(id: id, photoUUID: photoUUID, dateTime: dateTime, photoDateTime: photoDateTime,
+              fileType: fileType, category: category, fileName: fileName, fileSize: fileSize,
+              filePath: filePath, width: width, height: height, isRaw: isRaw,
+              isCanPreview: isCanPreview, ownerName: ownerName, isCollect: on ? 1 : 0,
+              geo: geo, mediaDuration: mediaDuration, rotation: rotation,
+              additional: additional)
+    }
+
     /// The server ships ready-made stream URLs per photo. They already carry the
     /// right mount point for whichever mode this client is in, so they are
     /// preferred over anything composed here.
