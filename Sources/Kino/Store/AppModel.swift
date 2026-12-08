@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 enum LibrarySection: String, CaseIterable, Identifiable {
-    case photos, albums, people, scenes, tags, places, shared, favorites, search, trash
+    case photos, albums, people, scenes, mediaTypes, tags, places, shared, favorites, search, trash
     var id: String { rawValue }
 
     var title: String {
@@ -10,7 +10,8 @@ enum LibrarySection: String, CaseIterable, Identifiable {
         case .photos: return "照片"
         case .albums: return "相册"
         case .people: return "人物"
-        case .scenes: return "场景"
+        case .scenes: return "智能分类"
+        case .mediaTypes: return "媒体类型"
         case .tags: return "标签"
         case .places: return "地点"
         case .shared: return "分享给我"
@@ -26,6 +27,7 @@ enum LibrarySection: String, CaseIterable, Identifiable {
         case .albums: return "rectangle.stack"
         case .people: return "person.crop.square"
         case .scenes: return "sparkles"
+        case .mediaTypes: return "square.grid.2x2"
         case .tags: return "tag"
         case .places: return "mappin.and.ellipse"
         case .shared: return "person.2"
@@ -71,6 +73,8 @@ final class AppModel {
     var tags: [Tag] = []
     var places: [Place] = []
     var scenes: [SmartCategory] = []
+    var infos: [SmartCategory] = []
+    var mediaCategories: [MediaCategory] = []
     var favorites: [Photo] = []
     var trash: [Photo] = []
     var searchResults: [Photo] = []
@@ -185,6 +189,10 @@ final class AppModel {
     enum Destination: Equatable {
         case album(Album)
         case person(Person)
+        /// Anything else that resolves to a pile of photographs: an AI scene, a
+        /// document category, a media type. They differ only in which call
+        /// produced the photos, so the destination carries just a title.
+        case collection(String)
     }
     var destination: Destination?
     var destinationPhotos: [Photo]?
@@ -212,6 +220,40 @@ final class AppModel {
     func closeDestination() {
         destination = nil
         destinationPhotos = nil
+    }
+
+    // MARK: - Collections
+
+    /// An AI scene or a document category. The web app does not filter these: it
+    /// sends the category name to the AI search as a keyword, which is why no
+    /// filter parameter for scenes exists anywhere in the API.
+    func openSmartCategory(_ category: SmartCategory) async {
+        destination = .collection(category.displayName)
+        destinationPhotos = nil
+        guard let client else { return }
+        do {
+            let page = try await client.magicSearch(category.displayName)
+            destinationPhotos = page.list ?? []
+        } catch {
+            destinationPhotos = []
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    /// A media type is a real filter, but only on the search endpoint; the same
+    /// parameter on the gallery listing is accepted and ignored.
+    func openMediaCategory(_ category: MediaCategory) async {
+        destination = .collection(category.displayName)
+        destinationPhotos = nil
+        guard let client else { return }
+        do {
+            let page = try await client.search(
+                filters: [.init(name: "file_type", value: category.fileTypeToken)])
+            destinationPhotos = page.list ?? []
+        } catch {
+            destinationPhotos = []
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
     }
 
     var viewerPhotos: [Photo] = []
@@ -318,8 +360,10 @@ final class AppModel {
                 let page: PersonPage = try await client.people()
                 people = page.list ?? []
             case .scenes:
-                let page: SmartCategoryPage = try await client.smartCategories("scene")
-                scenes = page.list ?? []
+                let scenePage: SmartCategoryPage = try await client.smartCategories("scene")
+                scenes = scenePage.list ?? []
+                let infoPage: SmartCategoryPage = try await client.smartCategories("information")
+                infos = infoPage.list ?? []
             case .tags:
                 let page: TagPage = try await client.tags()
                 tags = page.list ?? []
@@ -335,6 +379,8 @@ final class AppModel {
             case .trash:
                 let page = try await client.recycleBin()
                 trash = page.list ?? []
+            case .mediaTypes:
+                mediaCategories = (try? await client.mediaCategories()) ?? []
             case .search:
                 break   // driven by the query, not by opening the section
             }

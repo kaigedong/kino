@@ -171,3 +171,126 @@ struct CollectionItem: Identifiable {
     let coverPath: String?
     let client: FnOSClient?
 }
+
+/// 智能分类. Two shelves, because the server splits them: scenes ("婚礼", "猫")
+/// and documents ("截图", "发票"). Clicking one runs an AI search with the
+/// category name as the keyword — the web app does exactly that, and it is why
+/// no scene filter parameter exists anywhere in the API.
+struct SmartCategoriesView: View {
+    let scenes: [SmartCategory]
+    let infos: [SmartCategory]
+    let client: FnOSClient?
+    let onPick: (SmartCategory) -> Void
+
+    private let columns = [GridItem(.adaptive(minimum: 200, maximum: 300), spacing: 14)]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                if !scenes.isEmpty { shelf("场景事物", scenes) }
+                if !infos.isEmpty { shelf("资料记录", infos) }
+                if scenes.isEmpty && infos.isEmpty {
+                    EmptyState(symbol: "sparkles", title: "还没有智能分类",
+                               detail: "在飞牛里开启 AI 智能识别后，这里会出现分类。")
+                }
+            }
+            .padding(Theme.gutter)
+        }
+    }
+
+    private func shelf(_ title: String, _ items: [SmartCategory]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title).font(Theme.section)
+                Text("\(items.count) 类").font(Theme.meta).foregroundStyle(.tertiary)
+                Spacer(minLength: 0)
+            }
+            LazyVGrid(columns: columns, spacing: 14) {
+                ForEach(items) { item in
+                    Button { onPick(item) } label: {
+                        HStack(spacing: 10) {
+                            Color.clear
+                                .frame(width: 48, height: 48)
+                                .overlay {
+                                    if let path = item.coverPath, let client {
+                                        Thumbnail(path: path, client: client)
+                                    } else {
+                                        Image(systemName: "sparkles").foregroundStyle(.tertiary)
+                                    }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.displayName).font(Theme.body.weight(.medium)).lineLimit(1)
+                                Text("\(item.count) 张").font(Theme.micro).foregroundStyle(.tertiary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(8)
+                        .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+/// 媒体类型. Six types, each a count and a tile. The filter only exists on the
+/// search endpoint; the same parameter on the gallery listing is silently
+/// ignored, which is why this cannot reuse the ordinary listing call.
+struct MediaTypesView: View {
+    let categories: [MediaCategory]
+    let client: FnOSClient?
+    let onPick: (MediaCategory) -> Void
+
+    private let columns = [GridItem(.adaptive(minimum: 200, maximum: 300), spacing: 14)]
+
+    var body: some View {
+        Group {
+            if categories.isEmpty {
+                EmptyState(symbol: "square.grid.2x2", title: "还没有媒体类型",
+                           detail: "服务器没有返回任何类型统计。")
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 14) {
+                        ForEach(categories) { item in
+                            Button { onPick(item) } label: {
+                                HStack(spacing: 10) {
+                                    Color.clear
+                                        .frame(width: 48, height: 48)
+                                        .overlay {
+                                            Image(systemName: symbol(for: item.category))
+                                                .font(.system(size: 18))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 7))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.displayName).font(Theme.body.weight(.medium))
+                                        Text("\(item.count) 张").font(Theme.micro).foregroundStyle(.tertiary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(8)
+                                .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(Theme.gutter)
+                }
+            }
+        }
+    }
+
+    private func symbol(for category: Int) -> String {
+        switch category {
+        case 2: return "video"
+        case 3: return "livephoto"
+        case 4: return "rectangle.stack"
+        case 5: return "camera.aperture"
+        case 6, 7: return "panorama"
+        case 8: return "camera.viewfinder"
+        default: return "photo"
+        }
+    }
+}

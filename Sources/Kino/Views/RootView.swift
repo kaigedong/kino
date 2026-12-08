@@ -34,6 +34,24 @@ struct RootView: View {
                                 .keyboardShortcut("[", modifiers: .command)
                             }
                         }
+                    } else if let dest = model.destination, case .collection(let title) = dest {
+                        CollectionDetailView(
+                            title: title,
+                            subtitle: model.destinationPhotos.map { "\($0.count) 张" },
+                            photos: model.destinationPhotos,
+                            client: model.client ?? FnOSClient(base: URL(string: "https://localhost")!, cookie: "")
+                        ) { list, index in
+                            model.open(list, at: index)
+                        }
+                        .navigationTitle(title)
+                        .toolbar {
+                            ToolbarItem(placement: .navigation) {
+                                Button { model.closeDestination() } label: {
+                                    Label("返回", systemImage: "chevron.left")
+                                }
+                                .keyboardShortcut("[", modifiers: .command)
+                            }
+                        }
                     } else if let album = model.openAlbum {
                         AlbumDetailView(album: album)
                             .navigationTitle(album.name)
@@ -141,7 +159,7 @@ struct RootView: View {
 
             Section {
                 row(.scenes)
-                row(.tags)
+                row(.mediaTypes)
                 row(.places)
             } header: {
                 Text("探索")
@@ -206,16 +224,21 @@ struct RootView: View {
             AlbumsView()
         case .people:
             PeopleView()
+        case .mediaTypes:
+            MediaTypesView(
+                categories: model.mediaCategories,
+                client: model.client
+            ) { item in
+                Task { await model.openMediaCategory(item) }
+            }
         case .scenes:
-            CollectionView(
-                items: model.scenes.map {
-                    CollectionItem(id: $0.id, name: $0.displayName,
-                                   count: $0.count, coverPath: $0.coverPath, client: model.client)
-                },
-                symbol: "sparkles",
-                emptyTitle: "还没有智能分类",
-                emptyDetail: model.errorText ?? "在飞牛里开启 AI 智能识别后，这里会出现场景分类。"
-            )
+            SmartCategoriesView(
+                scenes: model.scenes,
+                infos: model.infos,
+                client: model.client
+            ) { item in
+                Task { await model.openSmartCategory(item) }
+            }
         case .tags:
             CollectionView(
                 items: model.tags.map {
@@ -260,7 +283,7 @@ struct RootView: View {
     private var canSelect: Bool {
         switch model.section {
         case .photos, .favorites, .search, .trash, .shared: return true
-        case .albums, .people, .scenes, .tags, .places: return false
+        case .albums, .people, .scenes, .mediaTypes, .tags, .places: return false
         }
     }
 

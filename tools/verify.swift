@@ -117,6 +117,26 @@ Task {
         return "\(hitIds.count) 张，与基线不同"
     }
 
+    await step("媒体类型列表") {
+        let cats = try await client.mediaCategories()
+        let names = cats.map { "\($0.displayName)\($0.count)" }.joined(separator: " ")
+        return "\(cats.count) 类 · \(names)"
+    }
+
+    await step("智能分类：分类名当作 AI 关键词取照片") {
+        let page: SmartCategoryPage = try await client.smartCategories("scene")
+        guard let first = (page.list ?? []).first else {
+            throw FnOSError.server(code: -1, msg: "没有场景分类")
+        }
+        let photos = try await client.magicSearch(first.displayName)
+        let list = photos.list ?? []
+        guard !list.isEmpty else {
+            throw FnOSError.server(code: -1, msg: "AI 搜索没有返回照片")
+        }
+        let allHaveThumbs = list.allSatisfy { $0.additional?.thumbnail?.sUrl != nil }
+        return "「\(first.displayName)」→ \(list.count) 张 · 全部有缩略图=\(allHaveThumbs)"
+    }
+
     await step("媒体类型筛选 file_type=video") {
         let video = try await client.search(filters: [.init(name: "file_type", value: "video")])
         let list = video.list ?? []

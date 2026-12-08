@@ -296,6 +296,50 @@ struct PlacePage: Decodable {
 /// Marks a response whose `data` is not interesting — the code is the answer.
 struct Empty: Decodable {}
 
+// MARK: - Media types
+
+/// `media_category/list` returns a numeric category and a count, with no name.
+/// The numbers come from the web app's own map: 1 photo, 2 video, 3 live photo,
+/// 4 gif, 5 raw, 6 360, 7 panorama, 8 screenshot.
+struct MediaCategory: Decodable, Identifiable, Hashable {
+    let id: Int
+    let category: Int
+    let count: Int
+    let uuid: String?
+
+    var displayName: String {
+        switch category {
+        case 1: return "照片"
+        case 2: return "视频"
+        case 3: return "实况照片"
+        case 4: return "GIF"
+        case 5: return "RAW"
+        case 6: return "全景"
+        case 7: return "360"
+        case 8: return "截图"
+        default: return "类型 \(category)"
+        }
+    }
+
+    /// The `file_type` value the search endpoint expects.
+    var fileTypeToken: String {
+        switch category {
+        case 1: return "photo"
+        case 2: return "video"
+        case 3: return "live_photo"
+        case 4: return "gif"
+        case 5: return "raw"
+        case 8: return "screenshot"
+        default: return "photo"
+        }
+    }
+}
+
+struct MediaCategoryPage: Decodable {
+    let list: [MediaCategory]?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(MediaCategory.self, from: decoder) }
+}
+
 // MARK: - Search filters
 
 struct SearchFilter: Decodable, Identifiable, Hashable {

@@ -14,6 +14,11 @@ extension FnOSClient {
         let value: String
     }
 
+    func mediaCategories() async throws -> [MediaCategory] {
+        let page: MediaCategoryPage = try await get("/p/api/v1/media_category/list")
+        return page.list ?? []
+    }
+
     /// `file_type` values the server documents: photo, video, live_photo, gif,
     /// raw, screenshot.
     func search(
