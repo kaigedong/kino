@@ -16,14 +16,21 @@ import SwiftUI
 /// belong to the layer, not to the photographs — that is the only ambiguity in
 /// this model, so the photo dims when focus leaves it.
 struct ViewerScreen: View {
-    let photos: [Photo]
-    let startIndex: Int
     let client: FnOSClient
     let onClose: () -> Void
 
+    /// Walks to the next or previous day (or the next or previous list, for a
+    /// grid that has no days) when stepping off the end of what is loaded.
+    /// Returns nil at the true end of the collection.
+    typealias Extend = (_ direction: Int) async -> (photos: [Photo], index: Int, label: String?)?
+
     @Environment(TimelineStore.self) private var store
 
+    @State private var photos: [Photo]
     @State private var index: Int
+    /// The day this run of photographs belongs to, shown beside the counter so
+    /// stepping into the next day does not look like the counter reset itself.
+    @State private var label: String?
     @State private var barOpen = false
     @State private var hintVisible = true
     @FocusState private var photoFocused: Bool
@@ -36,20 +43,36 @@ struct ViewerScreen: View {
     /// rather than closing as if the delete had worked.
     @State private var notice: String?
 
+    @State private var extending = false
+
     @State private var proxy: StreamProxy?
     @State private var player: AVPlayer?
     @State private var playingVideoPart = false
 
-    init(photos: [Photo], startIndex: Int, client: FnOSClient, onClose: @escaping () -> Void) {
-        self.photos = photos
-        self.startIndex = max(0, min(startIndex, max(0, photos.count - 1)))
+    private let extend: Extend?
+
+    init(photos: [Photo], startIndex: Int, label: String? = nil,
+         client: FnOSClient, extend: Extend? = nil,
+         onClose: @escaping () -> Void) {
         self.client = client
         self.onClose = onClose
-        _index = State(initialValue: self.startIndex)
+        self.extend = extend
+        let start = max(0, min(startIndex, max(0, photos.count - 1)))
+        _photos = State(initialValue: photos)
+        _index = State(initialValue: start)
+        _label = State(initialValue: label)
     }
 
     private var photo: Photo? {
         photos.indices.contains(index) ? photos[index] : nil
+    }
+
+    /// `12月7日 周一 · 3 / 7`. The counter alone is per day, so the day has to be
+    /// beside it or crossing midnight reads as a bug.
+    private var hintText: String {
+        let position = "\(index + 1) / \(photos.count)"
+        guard let label else { return position }
+        return "\(label) · \(position)"
     }
 
     var body: some View {
@@ -63,7 +86,6 @@ struct ViewerScreen: View {
             // question is up than an ancestor is.
             surface
                 .ignoresSafeArea()
-                .padding(28)
                 // Dimming the photograph is the signal that focus has moved into
                 // the bar. Without it, left and right silently changing meaning
                 // reads as the remote having stopped working.
@@ -78,7 +100,7 @@ struct ViewerScreen: View {
                     Spacer(minLength: 0)
                     HStack {
                         Spacer(minLength: 0)
-                        Text("\(index + 1) / \(photos.count)")
+                        Text(hintText)
                             .font(TVTheme.meta)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 14).padding(.vertical, 7)
@@ -224,10 +246,10 @@ struct ViewerScreen: View {
             perform(action)
         } label: {
             VStack(spacing: 6) {
-                Image(systemName: symbol).font(.system(size: 22, weight: .semibold))
+                Image(systemName: symbol).font(.system(size: 25, weight: .semibold))
                 Text(label).font(TVTheme.meta)
             }
-            .frame(width: 128, height: 74)
+            .frame(width: 152, height: 86)
         }
         .buttonStyle(.card)
         .focused($barFocus, equals: action)
@@ -241,7 +263,25 @@ struct ViewerScreen: View {
 
     private func step(_ delta: Int) {
         let next = index + delta
-        guard photos.indices.contains(next) else { return }
+        if photos.indices.contains(next) {
+            land(on: next)
+            return
+        }
+        // Stepping off the end of a day loads the day beside it. Without this a
+        // person sliding right just hits a wall in the middle of the library.
+        guard let extend, !extending else { return }
+        extending = true
+        Task {
+            let loaded = await extend(delta)
+            extending = false
+            guard let loaded else { return }
+            photos = loaded.photos
+            label = loaded.label
+            land(on: loaded.index)
+        }
+    }
+
+    private func land(on next: Int) {
         index = next
         restartHintFade()
         stopPlayback()
@@ -370,7 +410,10 @@ struct ViewerScreen: View {
 
         let item = AVPlayer(url: url)
         player = item
-        playingVideoPart = photo.isVideo
+        // A Live Photo's motion is video too. Leaving `playingVideoPart` false
+        // for one kept the still on screen while the player ran behind it, so
+        // the motion played with sound only.
+        playingVideoPart = true
         item.play()
         if photo.isLivePhoto {
             // Motion is a flourish, not a state: it plays once and the still
@@ -388,6 +431,7 @@ struct ViewerScreen: View {
     private func playMotionOnce() {
         guard let player, let photo else { return }
         if photo.isVideo { toggleVideo(); return }
+        withAnimation(.easeOut(duration: 0.18)) { playingVideoPart = true }
         player.seek(to: .zero)
         player.play()
     }

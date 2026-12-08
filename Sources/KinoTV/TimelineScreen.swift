@@ -10,15 +10,23 @@ struct TimelineScreen: View {
     let client: FnOSClient
     let serverLabel: String
     let dayCount: Int
-    let onOpen: ([Photo], Int) -> Void
+    /// A control for the header's trailing corner.
+    var trailing: AnyView?
+    /// The shortcut row under the header: 收藏 and the media types.
+    var chips: AnyView?
+    let onOpen: ([Photo], Int, DayGroup) -> Void
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: TVTheme.sectionGap) {
                 header
+                if let chips {
+                    chips
+                }
                 ForEach(months) { month in
                     MonthBlock(month: month, client: client, onOpen: onOpen)
                 }
+
             }
             .padding(.horizontal, TVTheme.gutter)
             .padding(.vertical, 40)
@@ -27,10 +35,11 @@ struct TimelineScreen: View {
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
+        HStack(alignment: .center, spacing: 18) {
             Text("照片").font(TVTheme.display)
             Text("\(dayCount) 天").font(TVTheme.meta).foregroundStyle(.tertiary)
             Spacer(minLength: 0)
+            if let trailing { trailing }
             Text(serverLabel)
                 .font(TVTheme.meta)
                 .foregroundStyle(.secondary)
@@ -44,7 +53,7 @@ struct TimelineScreen: View {
 private struct MonthBlock: View {
     let month: MonthSection
     let client: FnOSClient
-    let onOpen: ([Photo], Int) -> Void
+    let onOpen: ([Photo], Int, DayGroup) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -59,24 +68,28 @@ private struct MonthBlock: View {
 private struct DayBlock: View {
     let day: DayGroup
     let client: FnOSClient
-    let onOpen: ([Photo], Int) -> Void
+    let onOpen: ([Photo], Int, DayGroup) -> Void
 
     @Environment(TimelineStore.self) private var store
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
+    // The column is exactly one tile wide. Padding inside the button would make
+    // the button wider than its column, and the cells would overlap each other —
+    // that is what pushed the focus platter onto the neighbours. The room the
+    // focused card needs to grow is the gap between the columns instead.
     private static let columns = [
         GridItem(.adaptive(minimum: TVTheme.tile, maximum: TVTheme.tile), spacing: TVTheme.tileGap)
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 24) {
             Text(day.title).font(TVTheme.dayHeader).foregroundStyle(.secondary)
 
             LazyVGrid(columns: Self.columns, alignment: .leading, spacing: TVTheme.tileGap) {
                 ForEach(Array(photos.enumerated()), id: \.element.id) { position, photo in
                     Button {
-                        onOpen(photos, position)
+                        onOpen(photos, position, day)
                     } label: {
                         RemoteImage(path: photo.thumbPath(.s, client), client: client)
                             .frame(width: TVTheme.tile, height: TVTheme.tile)
@@ -86,17 +99,13 @@ private struct DayBlock: View {
                                     ZStack {
                                         Circle().fill(.black.opacity(0.55))
                                         Image(systemName: "livephoto")
-                                            .font(.system(size: 11, weight: .semibold))
+                                            .font(.system(size: 13, weight: .semibold))
                                             .foregroundStyle(.white)
                                     }
-                                    .frame(width: 22, height: 22)
-                                    .padding(8)
+                                    .frame(width: 26, height: 26)
+                                    .padding(9)
                                 }
                             }
-                            // tvOS card focus draws a platter outside the
-                            // content's frame. Without room reserved for it, the
-                            // platter of the first row covers the day header.
-                            .padding(10)
                     }
                     .buttonStyle(.card)
                 }

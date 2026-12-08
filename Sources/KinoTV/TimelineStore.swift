@@ -103,6 +103,16 @@ final class TimelineStore {
         }
     }
 
+    /// The day before or after `day`, so the viewer can slide out of one day
+    /// and into the next instead of stopping at midnight. Timeline order is
+    /// newest first, so offset +1 walks towards older photographs.
+    func day(offsetBy offset: Int, from day: DayGroup) -> DayGroup? {
+        let flat = months.flatMap(\.days)
+        guard let i = flat.firstIndex(where: { $0.id == day.id }) else { return nil }
+        let j = i + offset
+        return flat.indices.contains(j) ? flat[j] : nil
+    }
+
     /// Newest first, as the server returns them, so a month is contiguous and
     /// only the boundary needs comparing. Ages never appear here: they belong to
     /// a growth album, which is not part of this screen.
@@ -138,10 +148,8 @@ final class TimelineStore {
     /// Verification aid for the simulator build only.
     /// The whole newest day, so a verification run can open the viewer with a
     /// list behind it and exercise stepping.
-    func newestDayPhotos() async -> [Photo]? {
-        guard let day = months.first?.days.first else { return nil }
-        let list = await photos(for: day)
-        return list.isEmpty ? nil : list
+    func newestDay() async -> DayGroup? {
+        months.first?.days.first
     }
 
     func newestPhoto() async -> Photo? {

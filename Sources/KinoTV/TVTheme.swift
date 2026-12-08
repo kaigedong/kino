@@ -11,16 +11,19 @@ enum TVTheme {
 
     // MARK: - Type
 
-    static let display = Font.system(size: 30, weight: .bold)
-    static let title = Font.system(size: 22, weight: .semibold)
-    static let body = Font.system(size: 17, weight: .regular)
-    static let meta = Font.system(size: 14, weight: .medium)
+    // Sized for three metres, not an arm's length. The first pass was the Mac's
+    // sizes plus a little and it read as tiny on the TV: the floor for body text
+    // on a ten-foot screen is around 22pt, and headers have to clear 40.
+    static let display = Font.system(size: 40, weight: .bold)
+    static let title = Font.system(size: 30, weight: .semibold)
+    static let body = Font.system(size: 23, weight: .regular)
+    static let meta = Font.system(size: 18, weight: .medium)
 
     /// The timeline's two headers. The Mac has no equivalent because its
     /// timeline is grouped by day only; on a ten-foot screen a month needs to
     /// read before any photograph does.
-    static let monthHeader = Font.system(size: 44, weight: .bold)
-    static let dayHeader = Font.system(size: 20, weight: .semibold)
+    static let monthHeader = Font.system(size: 56, weight: .bold)
+    static let dayHeader = Font.system(size: 27, weight: .semibold)
 
     // MARK: - Radius
 
@@ -32,7 +35,7 @@ enum TVTheme {
 
     static let gutter: CGFloat = 56
     static let sectionGap: CGFloat = 40
-    static let tileGap: CGFloat = 12
+    static let tileGap: CGFloat = 28
     /// One grid cell. Square, so rows stay even and a day's height is
     /// predictable before any thumbnail has arrived.
     static let tile: CGFloat = 190
