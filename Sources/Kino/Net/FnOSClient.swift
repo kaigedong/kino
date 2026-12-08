@@ -176,19 +176,45 @@ struct FnOSClient {
 
     func imageData(_ path: String) async throws -> Data { try await raw(path) }
 
+    /// A byte range kept in the shape it was asked for.
+    ///
+    /// fnOS answers 416 when an explicit end runs past the end of the file, so an
+    /// open-ended request has to stay open-ended across the hop: rewriting it as
+    /// `start-(start+length-1)` is what made the tail of every video — and so the
+    /// `moov` of every non-faststart file — unreachable. `.other` carries a shape
+    /// this client does not understand (a multipart range, say) through
+    /// unchanged instead of guessing at it.
+    enum ByteRange: Equatable {
+        case closed(from: Int64, to: Int64)
+        case open(from: Int64)
+        case suffix(length: Int64)
+        case other(String)
+
+        var header: String {
+            switch self {
+            case let .closed(from, to): return "bytes=\(from)-\(to)"
+            case let .open(from): return "bytes=\(from)-"
+            case let .suffix(length): return "bytes=-\(length)"
+            case let .other(raw): return raw
+            }
+        }
+    }
+
     /// A byte range as a byte stream, so a large range can be forwarded while it
     /// arrives instead of being buffered first. A player asks for whole files;
     /// waiting for a buffered copy is what made playback time out.
-    func byteStream(path: String, offset: Int64, length: Int) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+    ///
+    /// A refused range is returned rather than thrown: a 416 is a usable answer
+    /// carrying the total size the caller has to relay, not a transport failure.
+    func byteStream(path: String, range: ByteRange?) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
         guard let url = url(path) else { throw FnOSError.badURL }
         var req = URLRequest(url: url)
-        req.setValue("bytes=\(offset)-\(offset + Int64(length) - 1)", forHTTPHeaderField: "Range")
+        if let range { req.setValue(range.header, forHTTPHeaderField: "Range") }
         req.setValue(Signer.authx(path: path), forHTTPHeaderField: "authx")
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
         let (bytes, resp) = try await session.bytes(for: req)
         guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
         if http.statusCode == 401 { throw FnOSError.unauthorized }
-        guard http.statusCode == 200 || http.statusCode == 206 else { throw FnOSError.http(http.statusCode) }
         return (bytes, http)
     }
 
@@ -276,8 +302,35 @@ struct FnOSClient {
         try await postVoid("/p/api/v1/recycle-bin/delete", json: ["ids": ids])
     }
 
-    func cleanTrash() async throws {
+    /// Emptying the bin is not finished when this call returns: the server
+    /// answers `clean-all` with a *background task* and deletes the files
+    /// afterwards, so the list is still full the moment the envelope says
+    /// `code 0`. The web app follows the task and shows its percentage; we have
+    /// no push channel, so the honest equivalent is to watch the list until it
+    /// drains. Without the wait the caller reloads a bin that still holds every
+    /// photograph it just "cleared", which reads as the button having done
+    /// nothing.
+    ///
+    /// Returns `true` when the bin is empty, `false` if it is still draining
+    /// after `timeout` (the task keeps going on the server; the caller should
+    /// say so rather than claim success).
+    @discardableResult
+    func cleanTrash(timeout: TimeInterval = 20) async throws -> Bool {
+        // Nothing to delete: do not hand the server an empty task.
+        if try await trashIsEmpty() { return true }
         try await postVoid("/p/api/v1/recycle-bin/clean-all")
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            try await Task.sleep(nanoseconds: 400_000_000)
+            if try await trashIsEmpty() { return true }
+        }
+        return try await trashIsEmpty()
+    }
+
+    /// One item is enough to answer "is there anything left": the bin is either
+    /// empty or it is not.
+    private func trashIsEmpty() async throws -> Bool {
+        (try await recycleBin(limit: 1)).list?.isEmpty ?? true
     }
 
     func createAlbum(name: String, ids: [Int]) async throws {

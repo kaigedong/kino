@@ -8,15 +8,52 @@ struct ViewerRequest: Identifiable {
     let index: Int
     /// `12月7日 周一` for a day, an age for a growth album, nil for a flat list.
     let label: String?
+    /// Which grid handed the viewer these photographs. Closing has to put the
+    /// highlight back on the tile the person opened, and the timeline has a grid
+    /// per day, so "the grid behind" is not answerable without this.
+    var origin: String = ""
     /// Set when the run has neighbours to walk into: the timeline and a growth
     /// album do, a search result or a person's photographs do not.
     var extend: ViewerExtend?
 
-    init(photos: [Photo], index: Int, label: String?, extend: ViewerExtend? = nil) {
+    init(photos: [Photo], index: Int, label: String?, origin: String = "",
+         extend: ViewerExtend? = nil) {
         self.photos = photos
         self.index = index
         self.label = label
+        self.origin = origin
         self.extend = extend
+    }
+}
+
+/// One drilled-in screen: an album, a person, one AI category, one media type,
+/// or the favourites.
+///
+/// The route is owned by the tab bar rather than by the tab that opened it, and
+/// that is the whole fix for "I cannot get back out". Menu is answered by the
+/// tab bar whenever nothing nearer claims it — and when the focus has been left
+/// on the tab bar itself, which is exactly what happens after a push, the tab
+/// bar is the *only* thing that can answer. A route kept inside the tab could
+/// never be closed from there.
+enum TVRoute: Equatable {
+    case favorites
+    case mediaType(token: String, title: String)
+    case album(Album)
+    case person(Person)
+    case scene(SmartCategory)
+    case mediaCategory(MediaCategory)
+
+    /// The card or chip that opened it, named the same way the wall names its
+    /// buttons, so closing can hand the highlight back to it.
+    var originKey: String {
+        switch self {
+        case .favorites: return "shortcut:favorites"
+        case let .mediaType(token, _): return "shortcut:\(token)"
+        case let .album(album): return "album\(album.albumId)"
+        case let .person(person): return "person\(person.id)"
+        case let .scene(scene): return "scene\(scene.id)"
+        case let .mediaCategory(category): return "media\(category.id)"
+        }
     }
 }
 
@@ -59,30 +96,57 @@ struct LibraryTabs: View {
     let onOpen: (ViewerRequest) -> Void
 
     @Environment(TimelineStore.self) private var store
-    @State private var selection = TVTab.photos
+    @Environment(FocusRelay.self) private var relay
+    @State private var selection: TVTab = Self.startingTab
     @State private var carousel = false
     /// Last time a remote button was seen. The slideshow enters after five
     /// minutes of it not moving.
     @State private var lastInput = Date()
+    /// The one pushed screen. Owned here, not by the tab that opened it, so Menu
+    /// can close it from anywhere on the screen — including from the tab bar,
+    /// which is where the focus is left after a push. See `TVRoute`.
+    @State private var route: TVRoute?
 
-    private static let idleSeconds: TimeInterval = 300
+    /// The tab the app opens on. A verification aid, not a preference: a headless
+    /// simulator run cannot steer a remote to the tab it wants to photograph, and
+    /// `KINO_TAB=trash KINO_IDLE=100000` is what makes that deterministic.
+    /// Debug builds only, like the `KINO_*` hooks on the Mac.
+    private static var startingTab: TVTab {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["KINO_TAB"],
+           let tab = TVTab(rawValue: raw) { return tab }
+        #endif
+        return .photos
+    }
+
+    /// How long the app waits before showing the slideshow. Also a verification
+    /// aid: `KINO_IDLE=100000` keeps it out of the way of a scripted run, and a
+    /// small value makes the idle path testable without waiting five minutes.
+    private static var idleSeconds: TimeInterval {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["KINO_IDLE"],
+           let seconds = TimeInterval(raw) { return seconds }
+        #endif
+        return 300
+    }
 
     var body: some View {
         TabView(selection: $selection) {
             PhotosTab(client: client, months: months, dayCount: dayCount,
-                      onOpen: onOpen, onCarousel: { carousel = true })
+                      route: $route, pop: pop, onOpen: onOpen,
+                      onCarousel: { carousel = true })
                 .tabItem { Label(TVTab.photos.title, systemImage: TVTab.photos.symbol) }
                 .tag(TVTab.photos)
 
-            AlbumsTab(client: client, onOpen: onOpen)
+            AlbumsTab(client: client, route: $route, pop: pop, onOpen: onOpen)
                 .tabItem { Label(TVTab.albums.title, systemImage: TVTab.albums.symbol) }
                 .tag(TVTab.albums)
 
-            PeopleTab(client: client, onOpen: onOpen)
+            PeopleTab(client: client, route: $route, pop: pop, onOpen: onOpen)
                 .tabItem { Label(TVTab.people.title, systemImage: TVTab.people.symbol) }
                 .tag(TVTab.people)
 
-            CategoriesTab(client: client, onOpen: onOpen)
+            CategoriesTab(client: client, route: $route, pop: pop, onOpen: onOpen)
                 .tabItem { Label(TVTab.categories.title, systemImage: TVTab.categories.symbol) }
                 .tag(TVTab.categories)
 
@@ -92,13 +156,33 @@ struct LibraryTabs: View {
         }
         // Any button counts as someone being there. These handlers do not
         // consume the press; the focus engine has already dealt with it.
-        .onMoveCommand { _ in lastInput = Date() }
+        .onMoveCommand { _ in
+            lastInput = Date()
+            // A direction press means the person is steering. A focus request
+            // nobody has taken yet belongs to the screen they just left, and
+            // must not pull the highlight away later.
+            relay.pending = nil
+        }
         .onPlayPauseCommand { lastInput = Date() }
-        .onExitCommand { lastInput = Date() }
+        .onExitCommand {
+            lastInput = Date()
+            // The one place Menu is answered for navigation. When the focus is
+            // inside a pushed screen its own handler has already run and this is
+            // a no-op; when the focus was left on the tab bar — which is what
+            // happens after a push — this is the only handler that still sees
+            // the press. Before this existed, that press was swallowed here and
+            // the screen looked frozen.
+            pop()
+        }
+        .onChange(of: selection) { _, _ in
+            // Changing sections is leaving the drill-down, not carrying it into
+            // the next tab.
+            route = nil
+        }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
-                guard !carousel, !viewerOpen else { continue }
+                guard !carousel, !viewerOpen, route == nil else { continue }
                 if Date().timeIntervalSince(lastInput) > Self.idleSeconds {
                     carousel = true
                 }
@@ -108,8 +192,20 @@ struct LibraryTabs: View {
             CarouselScreen(deck: CarouselDeck(store: store), client: client) {
                 carousel = false
                 lastInput = Date()
+                // The slideshow can be entered by the idle timer rather than by
+                // a press, so the only honest place to hand the focus back to is
+                // the control that starts it.
+                relay.focus(.control("shortcut:carousel"))
             }
         }
+    }
+
+    /// Closes the pushed screen and puts the highlight back on the card or chip
+    /// that opened it.
+    private func pop() {
+        guard let route else { return }
+        relay.focus(.control(route.originKey))
+        self.route = nil
     }
 }
 
@@ -122,24 +218,13 @@ private struct PhotosTab: View {
     let client: FnOSClient
     let months: [MonthSection]
     let dayCount: Int
+    /// The pushed screen, owned by the tab bar.
+    @Binding var route: TVRoute?
+    let pop: () -> Void
     let onOpen: (ViewerRequest) -> Void
     let onCarousel: () -> Void
 
     @Environment(TimelineStore.self) private var store
-
-    /// Where a shortcut leads. Favourites is a flag on the library; the media
-    /// types are a filter on the search endpoint.
-    private enum Route: Hashable, Identifiable {
-        case favorites
-        case media(token: String, title: String)
-
-        var id: String {
-            switch self {
-            case .favorites: return "favorites"
-            case let .media(token, _): return "media:\(token)"
-            }
-        }
-    }
 
     private static let shortcuts = [
         ShortcutRow.Shortcut(id: "carousel", title: "轮播", symbol: "play.rectangle.on.rectangle"),
@@ -150,10 +235,17 @@ private struct PhotosTab: View {
         ShortcutRow.Shortcut(id: "screenshot", title: "截图", symbol: "squareshape.split.2x2"),
     ]
 
-    @State private var route: Route?
+    /// Only this tab's routes are this tab's business; a route pushed by another
+    /// tab leaves the timeline on screen.
+    private var showingDetail: Bool {
+        switch route {
+        case .favorites, .mediaType: return true
+        default: return false
+        }
+    }
 
     var body: some View {
-        NavigationStack {
+        ScreenDeck(isShowingDetail: showingDetail, onBack: pop) {
             TimelineScreen(
                 months: months,
                 client: client,
@@ -166,7 +258,7 @@ private struct PhotosTab: View {
                         } else if shortcut.id == "favorites" {
                             route = .favorites
                         } else {
-                            route = .media(token: shortcut.id, title: shortcut.title)
+                            route = .mediaType(token: shortcut.id, title: shortcut.title)
                         }
                     }
                 ),
@@ -175,18 +267,24 @@ private struct PhotosTab: View {
                     // day into the next and has to remember where it is.
                     let walker = DayWalker(day: day, store: store)
                     onOpen(ViewerRequest(photos: photos, index: index, label: day.title,
+                                         origin: TimelineScreen.group(for: day),
                                          extend: { direction in await walker.step(direction) }))
                 }
             )
-            .navigationDestination(item: $route) { route in
-                switch route {
-                case .favorites:
-                    FavoritesScreen(client: client, onOpen: onOpen)
-                case let .media(token, title):
-                    MediaTypeScreen(title: title, token: token, client: client) { list, index in
-                        onOpen(ViewerRequest(photos: list, index: index, label: nil))
-                    }
-                }
+        } detail: {
+            switch route {
+            case .favorites:
+                FavoritesScreen(client: client, pop: pop, onOpen: onOpen)
+            case let .mediaType(token, title):
+                MediaTypeScreen(title: title, token: token, client: client,
+                                group: "media:\(token)",
+                                onOpen: { list, index in
+                                    onOpen(ViewerRequest(photos: list, index: index, label: nil,
+                                                         origin: "media:\(token)"))
+                                },
+                                onBack: pop)
+            default:
+                EmptyView()
             }
         }
     }
@@ -194,9 +292,12 @@ private struct PhotosTab: View {
 
 private struct FavoritesScreen: View {
     let client: FnOSClient
+    let pop: () -> Void
     let onOpen: (ViewerRequest) -> Void
     @State private var photos: [Photo] = []
     @State private var loaded = false
+
+    private static let group = "favorites"
 
     var body: some View {
         PhotoListScreen(
@@ -204,11 +305,14 @@ private struct FavoritesScreen: View {
             subtitle: photos.isEmpty ? nil : "\(photos.count) 张",
             photos: photos,
             client: client,
+            group: Self.group,
             onOpen: { list, index in
-                onOpen(ViewerRequest(photos: list, index: index, label: nil))
+                onOpen(ViewerRequest(photos: list, index: index, label: nil,
+                                     origin: Self.group))
             },
             loading: !loaded,
-            emptyText: "还没有收藏的照片"
+            emptyText: "还没有收藏的照片",
+            onBack: pop
         )
         .task {
             if let page = try? await client.gallery(limit: 500, favoritesOnly: true) {
@@ -223,15 +327,22 @@ private struct FavoritesScreen: View {
 
 private struct AlbumsTab: View {
     let client: FnOSClient
+    /// The pushed screen, owned by the tab bar.
+    @Binding var route: TVRoute?
+    let pop: () -> Void
     let onOpen: (ViewerRequest) -> Void
 
     @State private var own: [Album] = []
     @State private var shared: [Album] = []
     @State private var loaded = false
-    @State private var opened: Album?
+
+    private var opened: Album? {
+        if case let .album(album) = route { return album }
+        return nil
+    }
 
     var body: some View {
-        NavigationStack {
+        ScreenDeck(isShowingDetail: opened != nil, onBack: pop) {
             ScrollView {
                 VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
                     SectionHeader(title: "相册", subtitle: own.isEmpty ? nil : "\(own.count) 个")
@@ -244,16 +355,12 @@ private struct AlbumsTab: View {
                             Text("收到的共享")
                                 .font(TVTheme.title)
                                 .foregroundStyle(.secondary)
-                            CoverWall(items: shared) { album in
-                                Button {
-                                    opened = album
-                                } label: {
-                                    CoverCard(coverPath: album.posterUrl, client: client,
-                                              title: album.name,
-                                              subtitle: album.ownerName.map { "来自 \($0)" }
-                                                  ?? "\(album.count) 项")
-                                }
-                                .buttonStyle(.card)
+                            CoverWall(items: shared, keyPrefix: "album",
+                                      action: { route = .album($0) }) { album in
+                                CoverCard(coverPath: album.posterUrl, client: client,
+                                          title: album.name,
+                                          subtitle: album.ownerName.map { "来自 \($0)" }
+                                              ?? "\(album.count) 项")
                             }
                         }
                     }
@@ -265,24 +372,20 @@ private struct AlbumsTab: View {
                         if own.isEmpty && loaded {
                             Text("还没有相册").font(TVTheme.body).foregroundStyle(.tertiary)
                         }
-                        CoverWall(items: own) { album in
-                            Button {
-                                opened = album
-                            } label: {
-                                CoverCard(coverPath: album.posterUrl, client: client,
-                                          title: album.name,
-                                          subtitle: "\(album.count) 项")
-                                    .overlay(alignment: .topLeading) {
-                                        if album.isBabyAlbum {
-                                            Text("成长")
-                                                .font(TVTheme.meta)
-                                                .padding(.horizontal, 10).padding(.vertical, 5)
-                                                .background(.black.opacity(0.5), in: .capsule)
-                                                .padding(10)
-                                        }
+                        CoverWall(items: own, keyPrefix: "album",
+                                  action: { route = .album($0) }) { album in
+                            CoverCard(coverPath: album.posterUrl, client: client,
+                                      title: album.name,
+                                      subtitle: "\(album.count) 项")
+                                .overlay(alignment: .topLeading) {
+                                    if album.isBabyAlbum {
+                                        Text("成长")
+                                            .font(TVTheme.meta)
+                                            .padding(.horizontal, 10).padding(.vertical, 5)
+                                            .background(.black.opacity(0.5), in: .capsule)
+                                            .padding(10)
                                     }
-                            }
-                            .buttonStyle(.card)
+                                }
                         }
                     }
                 }
@@ -290,8 +393,9 @@ private struct AlbumsTab: View {
                 .padding(.bottom, 60)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationDestination(item: $opened) { album in
-                AlbumScreen(album: album, client: client, onOpen: onOpen)
+        } detail: {
+            if let album = opened {
+                AlbumScreen(album: album, client: client, onOpen: onOpen, onBack: pop)
             }
         }
         .task {
@@ -304,7 +408,7 @@ private struct AlbumsTab: View {
             // wall. Debug builds only, the same idea as KINO_SECTION on the Mac.
             if let wanted = ProcessInfo.processInfo.environment["KINO_ALBUM"],
                let match = (own + shared).first(where: { $0.name == wanted }) {
-                opened = match
+                route = .album(match)
             }
             #endif
         }
@@ -315,6 +419,7 @@ private struct AlbumScreen: View {
     let album: Album
     let client: FnOSClient
     let onOpen: (ViewerRequest) -> Void
+    var onBack: (() -> Void)?
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
@@ -323,17 +428,20 @@ private struct AlbumScreen: View {
             if album.isBabyAlbum {
                 // A growth album is the only album with a timeline of its own,
                 // and the only one whose days carry an age.
-                GrowthAlbumScreen(album: album, client: client, onOpen: onOpen)
+                GrowthAlbumScreen(album: album, client: client, onOpen: onOpen, onBack: onBack)
             } else {
                 PhotoListScreen(
                     title: album.name,
                     subtitle: photos.isEmpty ? nil : "\(photos.count) 项",
                     photos: photos,
                     client: client,
+                    group: "album:\(album.albumId)",
                     onOpen: { list, index in
-                        onOpen(ViewerRequest(photos: list, index: index, label: nil))
+                        onOpen(ViewerRequest(photos: list, index: index, label: nil,
+                                             origin: "album:\(album.albumId)"))
                     },
-                    loading: !loaded
+                    loading: !loaded,
+                    onBack: onBack
                 )
                 .task {
                     // `gallery/getList?album_id` would return the whole library
@@ -352,14 +460,21 @@ private struct AlbumScreen: View {
 
 private struct PeopleTab: View {
     let client: FnOSClient
+    /// The pushed screen, owned by the tab bar.
+    @Binding var route: TVRoute?
+    let pop: () -> Void
     let onOpen: (ViewerRequest) -> Void
 
     @State private var people: [Person] = []
     @State private var loaded = false
-    @State private var opened: Person?
+
+    private var opened: Person? {
+        if case let .person(person) = route { return person }
+        return nil
+    }
 
     var body: some View {
-        NavigationStack {
+        ScreenDeck(isShowingDetail: opened != nil, onBack: pop) {
             ScrollView {
                 VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
                     SectionHeader(title: "人物", subtitle: people.isEmpty ? nil : "\(people.count) 人")
@@ -369,23 +484,20 @@ private struct PeopleTab: View {
                         Text("还没有识别出人物").font(TVTheme.body).foregroundStyle(.tertiary)
                     }
 
-                    CoverWall(items: people) { person in
-                        Button {
-                            opened = person
-                        } label: {
-                            CoverCard(coverPath: person.coverPath, client: client,
-                                      title: person.displayName,
-                                      subtitle: "\(person.count) 张")
-                        }
-                        .buttonStyle(.card)
+                    CoverWall(items: people, keyPrefix: "person",
+                              action: { route = .person($0) }) { person in
+                        CoverCard(coverPath: person.coverPath, client: client,
+                                  title: person.displayName,
+                                  subtitle: "\(person.count) 张")
                     }
                 }
                 .padding(.horizontal, TVTheme.gutter)
                 .padding(.bottom, 60)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationDestination(item: $opened) { person in
-                PersonScreen(person: person, client: client, onOpen: onOpen)
+        } detail: {
+            if let person = opened {
+                PersonScreen(person: person, client: client, onOpen: onOpen, onBack: pop)
             }
         }
         .task {
@@ -399,6 +511,7 @@ private struct PersonScreen: View {
     let person: Person
     let client: FnOSClient
     let onOpen: (ViewerRequest) -> Void
+    var onBack: (() -> Void)?
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
@@ -408,10 +521,13 @@ private struct PersonScreen: View {
             subtitle: photos.isEmpty ? nil : "\(photos.count) 张",
             photos: photos,
             client: client,
+            group: "person:\(person.id)",
             onOpen: { list, index in
-                onOpen(ViewerRequest(photos: list, index: index, label: nil))
+                onOpen(ViewerRequest(photos: list, index: index, label: nil,
+                                     origin: "person:\(person.id)"))
             },
-            loading: !loaded
+            loading: !loaded,
+            onBack: onBack
         )
         .task {
             if let page = try? await client.personPhotos(personId: person.id) {
@@ -428,48 +544,54 @@ private struct PersonScreen: View {
 /// (a name that gets searched as a keyword), media types are real filters.
 private struct CategoriesTab: View {
     let client: FnOSClient
+    /// The pushed screen, owned by the tab bar.
+    @Binding var route: TVRoute?
+    let pop: () -> Void
     let onOpen: (ViewerRequest) -> Void
 
     @State private var scenes: [SmartCategory] = []
     @State private var infos: [SmartCategory] = []
     @State private var media: [MediaCategory] = []
-    @State private var openedScene: SmartCategory?
-    @State private var openedMedia: MediaCategory?
+
+    private var openedScene: SmartCategory? {
+        if case let .scene(scene) = route { return scene }
+        return nil
+    }
+
+    private var openedMedia: MediaCategory? {
+        if case let .mediaCategory(category) = route { return category }
+        return nil
+    }
 
     var body: some View {
-        NavigationStack {
+        ScreenDeck(isShowingDetail: openedScene != nil || openedMedia != nil,
+                   onBack: pop) {
             ScrollView {
                 VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
                     SectionHeader(title: "分类").padding(.top, 28)
 
                     VStack(alignment: .leading, spacing: 18) {
                         Text("智能分类").font(TVTheme.title).foregroundStyle(.secondary)
-                        CoverWall(items: scenes) { scene in
-                            Button { openedScene = scene } label: {
-                                CoverCard(coverPath: scene.coverPath, client: client,
-                                          title: scene.displayName,
-                                          subtitle: "\(scene.count) 张")
-                            }
-                            .buttonStyle(.card)
+                        CoverWall(items: scenes, keyPrefix: "scene",
+                                  action: { route = .scene($0) }) { scene in
+                            CoverCard(coverPath: scene.coverPath, client: client,
+                                      title: scene.displayName,
+                                      subtitle: "\(scene.count) 张")
                         }
-                        CoverWall(items: infos) { info in
-                            Button { openedScene = info } label: {
-                                CoverCard(coverPath: info.coverPath, client: client,
-                                          title: info.displayName,
-                                          subtitle: "\(info.count) 张")
-                            }
-                            .buttonStyle(.card)
+                        CoverWall(items: infos, keyPrefix: "scene",
+                                  action: { route = .scene($0) }) { info in
+                            CoverCard(coverPath: info.coverPath, client: client,
+                                      title: info.displayName,
+                                      subtitle: "\(info.count) 张")
                         }
                     }
 
                     VStack(alignment: .leading, spacing: 18) {
                         Text("媒体类型").font(TVTheme.title).foregroundStyle(.secondary)
-                        CoverWall(items: media) { category in
-                            Button { openedMedia = category } label: {
-                                CategoryNameCard(title: category.displayName,
-                                                 subtitle: "\(category.count) 张")
-                            }
-                            .buttonStyle(.card)
+                        CoverWall(items: media, keyPrefix: "media",
+                                  action: { route = .mediaCategory($0) }) { category in
+                            CategoryNameCard(title: category.displayName,
+                                             subtitle: "\(category.count) 张")
                         }
                     }
                 }
@@ -477,11 +599,11 @@ private struct CategoriesTab: View {
                 .padding(.bottom, 60)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationDestination(item: $openedScene) { scene in
-                SceneScreen(scene: scene, client: client, onOpen: onOpen)
-            }
-            .navigationDestination(item: $openedMedia) { category in
-                MediaScreen(category: category, client: client, onOpen: onOpen)
+        } detail: {
+            if let scene = openedScene {
+                SceneScreen(scene: scene, client: client, onOpen: onOpen, onBack: pop)
+            } else if let category = openedMedia {
+                MediaScreen(category: category, client: client, onOpen: onOpen, onBack: pop)
             }
         }
         .task {
@@ -522,6 +644,7 @@ private struct SceneScreen: View {
     let scene: SmartCategory
     let client: FnOSClient
     let onOpen: (ViewerRequest) -> Void
+    var onBack: (() -> Void)?
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
@@ -531,10 +654,13 @@ private struct SceneScreen: View {
             subtitle: photos.isEmpty ? "AI 搜索" : "\(photos.count) 张",
             photos: photos,
             client: client,
+            group: "scene:\(scene.id)",
             onOpen: { list, index in
-                onOpen(ViewerRequest(photos: list, index: index, label: nil))
+                onOpen(ViewerRequest(photos: list, index: index, label: nil,
+                                     origin: "scene:\(scene.id)"))
             },
-            loading: !loaded
+            loading: !loaded,
+            onBack: onBack
         )
         .task {
             // A scene is not a filter: the web app throws the category name at
@@ -551,13 +677,18 @@ private struct MediaScreen: View {
     let category: MediaCategory
     let client: FnOSClient
     let onOpen: (ViewerRequest) -> Void
+    var onBack: (() -> Void)?
 
     var body: some View {
         MediaTypeScreen(title: category.displayName,
                         token: category.fileTypeToken,
-                        client: client) { list, index in
-            onOpen(ViewerRequest(photos: list, index: index, label: nil))
-        }
+                        client: client,
+                        group: "category:\(category.id)",
+                        onOpen: { list, index in
+                            onOpen(ViewerRequest(photos: list, index: index, label: nil,
+                                                 origin: "category:\(category.id)"))
+                        },
+                        onBack: onBack)
     }
 }
 
@@ -571,6 +702,20 @@ private struct TrashTab: View {
     @State private var question: ConfirmLayer.Question?
     @State private var pendingAction: (() -> Void)?
     @State private var notice: String?
+    /// True from the press on 清空 until the bin has actually drained. The server
+    /// deletes in the background, so this lasts a few seconds: the screen has to
+    /// say so, or a press that worked looks like a press that was ignored.
+    @State private var clearing = false
+    /// Where the question came from, so dismissing it puts the highlight back on
+    /// the thing that asked. Nothing behind the question stays focusable (it is
+    /// disabled while the question is up), so focus has to be handed back by
+    /// hand, the same way the viewer hands it back to its delete button.
+    private enum FocusTarget: Hashable {
+        case clear
+        case photo(Int)
+    }
+    @FocusState private var focus: FocusTarget?
+    @State private var returnFocus: FocusTarget?
 
     private static let clearQuestion = ConfirmLayer.Question(
         title: "清空回收站？",
@@ -580,72 +725,115 @@ private struct TrashTab: View {
     )
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    SectionHeader(
-                        title: "回收站",
-                        subtitle: photos.isEmpty ? nil : "\(photos.count) 项",
-                        trailing: AnyView(
-                            Button {
-                                ask(Self.clearQuestion) { Task { await clearAll() } }
-                            } label: {
-                                Label("清空回收站", systemImage: "trash.slash")
-                                    .font(TVTheme.meta)
-                            }
-                            .buttonStyle(.card)
-                            .disabled(photos.isEmpty)
-                        )
-                    )
-                    .padding(.top, 28)
+        ZStack {
+            ScreenDeck(isShowingDetail: false, onBack: {}) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 28) {
+                        SectionHeader(title: "回收站",
+                                      subtitle: photos.isEmpty ? nil : "\(photos.count) 项")
+                            .padding(.top, 28)
 
-                    if photos.isEmpty {
-                        Text("回收站是空的").font(TVTheme.body).foregroundStyle(.tertiary)
-                            .padding(.top, 60)
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: TVTheme.tile,
-                                                              maximum: TVTheme.tile),
-                                                     spacing: TVTheme.tileGap)],
-                                  alignment: .leading, spacing: TVTheme.tileGap) {
-                            ForEach(photos) { photo in
+                        // Where the clear action lives has been wrong twice. As a
+                        // chip beside the title it was unreachable: a chip at the
+                        // right edge has no row above it to come down from, so the
+                        // remote never landed on it. As the last cell of the grid
+                        // the focus path worked, but it only appeared after
+                        // scrolling past every photograph — which on a bin with a
+                        // few dozen items is the same as not having it.
+                        //
+                        // A chip row is a single line of focus directly under the
+                        // tab bar (the row the 照片 tab uses for its shortcuts):
+                        // pressing down from the tab bar lands on it, select asks
+                        // the question, and it never scrolls out of view. It is
+                        // muted and the question opens on 取消, so the press that
+                        // lands here by accident still costs nothing. Verified on
+                        // the simulator with remote events: down → 清空回收站
+                        // focused, select → 取消 focused, Menu → focus back on the
+                        // chip.
+                        if !photos.isEmpty {
+                            HStack(spacing: 16) {
                                 Button {
-                                    ask(ConfirmLayer.Question(
-                                        title: "恢复这张照片？",
-                                        message: "会放回原来的位置。",
-                                        confirmLabel: "恢复",
-                                        symbol: "arrow.uturn.backward")) {
-                                        Task { await restore(photo) }
-                                    }
+                                    ask(Self.clearQuestion) { Task { await clearAll() } }
                                 } label: {
-                                    PhotoTile(photo: photo, client: client)
+                                    Label("清空回收站", systemImage: "trash.slash")
+                                        .font(TVTheme.meta)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .frame(minWidth: 132, minHeight: 52)
                                 }
                                 .buttonStyle(.card)
+                                .focused($focus, equals: .clear)
+                                Spacer(minLength: 0)
+                            }
+                        }
+
+                        if photos.isEmpty {
+                            Text("回收站是空的").font(TVTheme.body).foregroundStyle(.tertiary)
+                                .padding(.top, 60)
+                        } else {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: TVTheme.tile,
+                                                                  maximum: TVTheme.tile),
+                                                         spacing: TVTheme.tileGap)],
+                                      alignment: .leading, spacing: TVTheme.tileGap) {
+                                ForEach(photos) { photo in
+                                    Button {
+                                        ask(ConfirmLayer.Question(
+                                            title: "恢复这张照片？",
+                                            message: "会放回原来的位置。",
+                                            confirmLabel: "恢复",
+                                            symbol: "arrow.uturn.backward")) {
+                                            Task { await restore(photo) }
+                                        }
+                                    } label: {
+                                        PhotoTile(photo: photo, client: client)
+                                    }
+                                    .buttonStyle(.card)
+                                    .focused($focus, equals: .photo(photo.id))
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, TVTheme.gutter)
+                    .padding(.bottom, 60)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, TVTheme.gutter)
-                .padding(.bottom, 60)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            } detail: {
+                EmptyView()
             }
-            .overlay(alignment: .center) {
-                if let question {
-                    ConfirmLayer(question: question,
-                                 onConfirm: { confirmPending() },
-                                 onCancel: { dismissQuestion() })
+            // Nothing behind the question or the progress may take focus. A
+            // highlight left on a grid cell keeps the remote's presses, so the
+            // press meant for 清空 would re-ask the question instead of answering
+            // it — that is exactly the "confirmation does nothing" case.
+            .disabled(question != nil || clearing)
+
+            if let question {
+                ConfirmLayer(question: question,
+                             onConfirm: { confirmPending() },
+                             onCancel: { dismissQuestion() })
+            }
+
+            if clearing {
+                HStack(spacing: 14) {
+                    ProgressView()
+                    Text("正在清空…").font(TVTheme.meta)
                 }
-                if let notice {
-                    Text(notice)
-                        .font(TVTheme.meta)
-                        .padding(.horizontal, 20).padding(.vertical, 11)
-                        .background(.black.opacity(0.6), in: .capsule)
-                }
+                .padding(.horizontal, 22).padding(.vertical, 13)
+                .background(.black.opacity(0.6), in: .capsule)
+            } else if let notice {
+                Text(notice)
+                    .font(TVTheme.meta)
+                    .padding(.horizontal, 20).padding(.vertical, 11)
+                    .background(.black.opacity(0.6), in: .capsule)
             }
         }
         .task { await reload() }
     }
 
     private func ask(_ q: ConfirmLayer.Question, action: @escaping () -> Void) {
+        // Remembered before the question goes up: once the content behind it is
+        // disabled the engine drops the highlight, so this is the last moment
+        // the answer is known.
+        returnFocus = focus
         pendingAction = action
         question = q
     }
@@ -657,8 +845,15 @@ private struct TrashTab: View {
     }
 
     private func dismissQuestion() {
+        let back = returnFocus
+        returnFocus = nil
         question = nil
         pendingAction = nil
+        // The content was disabled while the question was up, so focus does not
+        // come back on its own; without this the highlight is on nothing and the
+        // remote looks dead. A confirmed clear has already removed the chip, in
+        // which case the assignment simply finds nothing to focus.
+        DispatchQueue.main.async { focus = back }
     }
 
     private func reload() async {
@@ -669,20 +864,29 @@ private struct TrashTab: View {
         do {
             try await client.restoreFromTrash([photo.id])
         } catch {
-            show("恢复失败")
+            show("恢复失败：\(Self.message(error))")
             return
         }
         await reload()
     }
 
     private func clearAll() async {
+        clearing = true
+        notice = nil
+        defer { clearing = false }
         do {
-            try await client.cleanTrash()
+            let drained = try await client.cleanTrash()
+            await reload()
+            // The task may still be running server-side. Say that instead of
+            // claiming the bin is empty while the grid still shows photographs.
+            show(drained ? "已清空" : "还在后台删除，稍后刷新看看")
         } catch {
-            show("清空失败")
-            return
+            show("清空失败：\(Self.message(error))")
         }
-        await reload()
+    }
+
+    private static func message(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
     private func show(_ text: String) {

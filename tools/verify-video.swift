@@ -11,7 +11,6 @@ let args = CommandLine.arguments
 guard args.count == 3 else { print("usage: verify-video <base-url> <cookie-header>"); exit(2) }
 let client = FnOSClient(base: URL(string: args[1])!, cookie: args[2])
 
-let sem = DispatchSemaphore(value: 0)
 Task {
     do {
         // Smallest video on the first page: a 200 MB non-faststart file needs
@@ -30,7 +29,7 @@ Task {
             pool.append(contentsOf: (page.list ?? []).filter { $0.isVideo })
         }
         guard let video = pool.min(by: { ($0.fileSize ?? .max) < ($1.fileSize ?? .max) }) else {
-            print("  SKIP  没有找到视频"); sem.signal(); return
+            print("  SKIP  没有找到视频"); exit(0)
         }
         let path = video.videoPath(client)
         print("  video id=\(video.id) path=\(path)")
@@ -40,7 +39,7 @@ Task {
 
         let proxy = StreamProxy(client: client)
         guard proxy.start(), let url = proxy.url(for: path) else {
-            print("  FAIL  代理无法启动"); sem.signal(); return
+            print("  FAIL  代理无法启动"); exit(1)
         }
         print("  PASS  代理监听 127.0.0.1:\(proxy.port)")
 
@@ -61,6 +60,11 @@ Task {
         print("  \(playable ? "PASS" : "FAIL")  isPlayable=\(playable) duration=\(String(format: "%.1f", duration.seconds))s")
 
         let item = AVPlayerItem(asset: asset)
+        // An item with no player attached is never prepared: AVFoundation only
+        // starts loading once something is going to use it, so a bare item sits
+        // at `.unknown` forever and the wait below can only time out.
+        let player = AVPlayer(playerItem: item)
+        player.play()
         let ready = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             var seen = false
             let obs = item.observe(\.status, options: [.initial, .new]) { it, _ in
@@ -75,6 +79,9 @@ Task {
     } catch {
         print("  FAIL  \(error)")
     }
-    sem.signal()
+    exit(0)
 }
-sem.wait()
+// Not `sem.wait()`: the item's twelve-second deadline above is queued on the
+// main queue, and blocking the main thread here means it can never fire, so a
+// player that never gets ready would hang the harness instead of failing it.
+dispatchMain()

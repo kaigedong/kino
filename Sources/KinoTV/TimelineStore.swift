@@ -49,17 +49,47 @@ final class TimelineStore {
     private(set) var client: FnOSClient?
     private(set) var serverLabel = ""
     private(set) var dayCount = 0
+    /// Bumped on every reload. A day that is already on screen watches it and
+    /// re-fetches, which is how a deleted photograph actually disappears from
+    /// the grid instead of waiting for the app to be relaunched.
+    private(set) var generation = 0
 
     /// A day's photographs are fetched when that day scrolls into view, not up
     /// front: the server reports years of days, and asking for all of them at
     /// once would be a thousand requests before the first picture appears.
     private var photosByDay: [String: [Photo]] = [:]
 
-    /// The one entry point the app calls at launch. It is the debug scaffold
-    /// today and becomes "restore the session" once login exists.
+    /// The one entry point the app calls at launch.
+    ///
+    /// A saved sign-in is restored here, before the sign-in screen is drawn, so
+    /// a build someone sideloaded over another one opens on the library instead
+    /// of a form. The password is only kept in the keychain (`SessionVault`);
+    /// nothing about it reaches the screen.
     func start() async {
-        guard let injected = DebugSession.injected else { return }
-        await adopt(injected)
+        if let injected = DebugSession.injected {
+            await adopt(injected)
+            return
+        }
+        guard let saved = SessionVault.load() else { return }
+        guard let url = URL(string: saved.base), url.host != nil else {
+            SessionVault.clear()
+            return
+        }
+
+        // The screen says "正在读取时间轴…" while the handshake runs, which is
+        // the honest thing to say: this is slower than reading a cookie, and a
+        // person watching should not think the app forgot who they are.
+        phase = .loading
+        do {
+            let session = try await NativeLogin.signIn(
+                base: url, account: saved.account, password: saved.password)
+            await adopt(FnOSClient(base: url, cookie: session.cookie))
+        } catch {
+            // Falling back to the form is right for a changed password as well
+            // as for a server that is simply off; the fields are prefilled from
+            // the same record, so the address is never retyped.
+            phase = .signedOut
+        }
     }
 
     func adopt(_ client: FnOSClient) async {
@@ -72,6 +102,7 @@ final class TimelineStore {
         guard let client else { return }
         phase = .loading
         photosByDay = [:]
+        generation += 1
         do {
             let page = try await client.galleryTimeline()
             let days = page.list ?? []

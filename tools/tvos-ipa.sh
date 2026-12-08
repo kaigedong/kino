@@ -63,6 +63,18 @@ SOURCES=(
 # on every module it builds without it.
 export SDKROOT="$SDK"
 
+# The compiler keeps its module caches under /var/folders by default and starts
+# macro plugins through `sandbox-exec`. Both are outside this workspace, so a
+# sandboxed shell (the way an agent runs this script) turns every `@Observable`
+# and `@State` into "swift-plugin-server produced malformed response". Point the
+# caches inward and let the plugin server start: the flags are harmless on an
+# unrestricted machine and the difference is a build versus no build here.
+CACHE="$OUT/.cache"
+mkdir -p "$CACHE/swift" "$CACHE/clang"
+SANDBOX_FLAGS=(-disable-sandbox
+               -module-cache-path "$CACHE/swift"
+               -Xcc "-fmodules-cache-path=$CACHE/clang")
+
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR"
 
@@ -76,6 +88,7 @@ xcrun swiftc \
   -swift-version 5 \
   -parse-as-library \
   -O \
+  "${SANDBOX_FLAGS[@]}" \
   ${DEBUG_FLAGS[@]+"${DEBUG_FLAGS[@]}"} \
   "${SOURCES[@]}" \
   -o "$APP_DIR/$APP"
@@ -117,6 +130,17 @@ cat > "$APP_DIR/Info.plist" <<PLIST
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
   <key>MinimumOSVersion</key><string>26.0</string>
   <key>UIUserInterfaceStyle</key><string>Dark</string>
+  <!-- The names must match what actool puts in the catalog; on tvOS the icon
+       group is called "App Icon & Top Shelf Image", not "App Icon". -->
+  <key>CFBundleIcons</key>
+  <dict>
+    <key>CFBundlePrimaryIcon</key><string>App Icon</string>
+  </dict>
+  <key>TVTopShelfImage</key>
+  <dict>
+    <key>TVTopShelfPrimaryImage</key><string>Top Shelf Image</string>
+    <key>TVTopShelfPrimaryImageWide</key><string>Top Shelf Image Wide</string>
+  </dict>
   <!-- The NAS is on the LAN and answers on a self-signed certificate; without
        this exception the app cannot reach it at all. -->
   <key>NSLocalNetworkUsageDescription</key><string>Kino 在局域网里直接连接你的飞牛 NAS 读取照片，不经过任何中转服务器。</string>
@@ -128,6 +152,21 @@ cat > "$APP_DIR/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# The home screen icon and the Top Shelf placeholder live in an asset catalog;
+# tvOS reads neither from a flat PNG. actool wants the group name, not the icon
+# name: "App Icon & Top Shelf Image".
+CATALOG="Resources/tvOS/Assets.xcassets"
+if [ -d "$CATALOG" ]; then
+  xcrun actool "$CATALOG" \
+    --compile "$APP_DIR" \
+    --platform appletvos \
+    --target-device tv \
+    --minimum-deployment-target 26.0 \
+    --filter-for-device-model AppleTV \
+    --app-icon "App Icon & Top Shelf Image" \
+    --output-partial-info-plist /tmp/kino-icon-keys.plist >/dev/null
+fi
 
 plutil -lint "$APP_DIR/Info.plist" >/dev/null
 

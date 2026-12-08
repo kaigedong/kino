@@ -34,6 +34,11 @@ struct TimelineScreen: View {
         .scrollEdgeEffectStyle(.soft, for: .top)
     }
 
+    /// The focus identity of one day's grid. The viewer reports this back when
+    /// it closes, so the highlight returns to the day the person was looking at
+    /// rather than to the first grid the focus engine can find.
+    static func group(for day: DayGroup) -> String { "timeline:\(day.id)" }
+
     private var header: some View {
         HStack(alignment: .center, spacing: 18) {
             Text("照片").font(TVTheme.display)
@@ -74,47 +79,24 @@ private struct DayBlock: View {
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
-    // The column is exactly one tile wide. Padding inside the button would make
-    // the button wider than its column, and the cells would overlap each other —
-    // that is what pushed the focus platter onto the neighbours. The room the
-    // focused card needs to grow is the gap between the columns instead.
-    private static let columns = [
-        GridItem(.adaptive(minimum: TVTheme.tile, maximum: TVTheme.tile), spacing: TVTheme.tileGap)
-    ]
-
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             Text(day.title).font(TVTheme.dayHeader).foregroundStyle(.secondary)
 
-            LazyVGrid(columns: Self.columns, alignment: .leading, spacing: TVTheme.tileGap) {
-                ForEach(Array(photos.enumerated()), id: \.element.id) { position, photo in
-                    Button {
-                        onOpen(photos, position, day)
-                    } label: {
-                        RemoteImage(path: photo.thumbPath(.s, client), client: client)
-                            .frame(width: TVTheme.tile, height: TVTheme.tile)
-                            .clipShape(.rect(cornerRadius: TVTheme.rTile))
-                            .overlay(alignment: .topTrailing) {
-                                if photo.isLivePhoto {
-                                    ZStack {
-                                        Circle().fill(.black.opacity(0.55))
-                                        Image(systemName: "livephoto")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(.white)
-                                    }
-                                    .frame(width: 26, height: 26)
-                                    .padding(9)
-                                }
-                            }
-                    }
-                    .buttonStyle(.card)
+            // The same grid the pushed screens use, so a day keeps its
+            // highlight when the viewer closes and a video's badge looks the
+            // same here as it does inside an album.
+            if photos.isEmpty {
+                if loaded {
+                    Text("这一天没有可显示的照片")
+                        .font(TVTheme.meta)
+                        .foregroundStyle(.tertiary)
                 }
-            }
-
-            if loaded && photos.isEmpty {
-                Text("这一天没有可显示的照片")
-                    .font(TVTheme.meta)
-                    .foregroundStyle(.tertiary)
+            } else {
+                PhotoGrid(photos: photos, client: client,
+                          group: TimelineScreen.group(for: day)) { list, index in
+                    onOpen(list, index, day)
+                }
             }
         }
         .task(id: day.id) {

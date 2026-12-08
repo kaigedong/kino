@@ -71,10 +71,19 @@ struct GrowthAlbumScreen: View {
     let album: Album
     let client: FnOSClient
     let onOpen: (ViewerRequest) -> Void
+    var onBack: (() -> Void)?
 
     @State private var years: [AgeSection] = []
     @State private var flatDays: [TimelineDay] = []
     @State private var loaded = false
+
+    @Environment(FocusRelay.self) private var relay
+
+    /// The focus identity of one day's grid inside this album. The viewer
+    /// reports it back so closing returns to the day that was opened; every day
+    /// of the album is its own grid and they are all on screen at once, so a
+    /// bare index would be claimed by whichever grid came first.
+    static func group(albumId: Int, day: String) -> String { "growth:\(albumId):\(day)" }
 
     struct AgeSection: Identifiable {
         let year: Int
@@ -86,8 +95,14 @@ struct GrowthAlbumScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
-                SectionHeader(title: album.name, subtitle: subtitle)
-                    .padding(.top, 28)
+                HStack(alignment: .center, spacing: 22) {
+                    if let onBack {
+                        BackChip(action: onBack)
+                    }
+                    SectionHeader(title: album.name, subtitle: subtitle)
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 28)
 
                 if loaded && years.isEmpty {
                     Text("这个相册还没有照片")
@@ -115,6 +130,9 @@ struct GrowthAlbumScreen: View {
             .padding(.bottom, 60)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onExitCommand {
+            if let onBack { onBack() }
+        }
         .task {
             guard let page = await client.albumTimeline(albumId: album.albumId) else {
                 loaded = true
@@ -124,6 +142,13 @@ struct GrowthAlbumScreen: View {
             flatDays = days
             years = Self.sections(from: days)
             loaded = true
+            // The highlight belongs on the first photograph of the first day,
+            // not on the tab bar the screen was pushed from. The grid claims
+            // this when its own day finishes loading.
+            if let first = days.first {
+                relay.focus(.cell(group: Self.group(albumId: album.albumId,
+                                                    day: first.id), index: 0))
+            }
         }
     }
 
@@ -189,11 +214,14 @@ private struct GrowthDayBlock: View {
             if photos.isEmpty {
                 ProgressView()
             } else {
-                PhotoGrid(photos: photos, client: client) { list, index in
+                PhotoGrid(photos: photos, client: client,
+                          group: GrowthAlbumScreen.group(albumId: albumId, day: day.id)) { list, index in
                     let walker = AlbumDayWalker(client: client, albumId: albumId,
                                                 days: days, position: position)
                     onOpen(ViewerRequest(photos: list, index: index,
                                          label: GrowthAlbumScreen.dayLabel(day),
+                                         origin: GrowthAlbumScreen.group(albumId: albumId,
+                                                                         day: day.id),
                                          extend: { direction in await walker.step(direction) }))
                 }
             }

@@ -56,6 +56,18 @@ struct SignInView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The address and account are not secrets and nobody should type them
+        // with a remote twice, so they come back from the saved record even when
+        // the automatic sign-in could not use it.
+        .task { prefill() }
+    }
+
+    private func prefill() {
+        guard host.isEmpty, let saved = SessionVault.load(),
+              let url = URL(string: saved.base) else { return }
+        host = url.host ?? ""
+        if let savedPort = url.port { port = String(savedPort) }
+        account = saved.account
     }
 
     private var base: URL? {
@@ -83,6 +95,12 @@ struct SignInView: View {
         do {
             let client = try await SignInService.signIn(
                 server: base.absoluteString, account: account, password: password)
+            // Kept before the password is dropped: a later build installed over
+            // this one has no container of its own to remember anything in, and
+            // the keychain is what it does have.
+            SessionVault.save(.init(base: base.absoluteString,
+                                    account: account.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    password: password))
             // The password has done its job; dropping it keeps it out of later
             // state.
             password = ""

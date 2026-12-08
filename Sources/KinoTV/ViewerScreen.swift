@@ -60,11 +60,12 @@ struct ViewerScreen: View {
     /// layer is black before its first frame, and a flash of black between two
     /// videos is the defect this exists to remove.
     @State private var videoReady = false
-    /// Prepared players for the photograph before and after this one, so a step
-    /// lands on a video that can already draw. Two at most — that is the whole
-    /// budget, and it is exactly what the remote reaches for.
-    @State private var warm: [Int: WarmPlayer] = [:]
     @State private var endObserver: NSObjectProtocol?
+    @State private var stallObserver: NSObjectProtocol?
+    /// Whether the person wants the clip to be running. A stall pauses the
+    /// player and leaves it paused; this is what tells the retry that going
+    /// again is what was asked for, and that a deliberate pause was not.
+    @State private var wantsPlayback = false
 
     private let extend: ViewerExtend?
 
@@ -200,31 +201,7 @@ struct ViewerScreen: View {
         }
         .animation(.easeOut(duration: 0.16), value: confirmingDelete)
         .animation(.easeOut(duration: 0.25), value: notice)
-        .onMoveCommand { direction in
-            guard !confirmingDelete else { return }
-            // A video: the bar is open, so ← → jump ten seconds; closed, they
-            // still walk to the next and previous photograph, which is the only
-            // way out of a video that is not worth watching to the end.
-            if photo?.isVideo == true {
-                switch direction {
-                case .down: openBar()
-                case .up: closeBar()
-                case .left:
-                    if barOpen { seek(by: -10) } else { step(-1) }
-                case .right:
-                    if barOpen { seek(by: 10) } else { step(1) }
-                default: break
-                }
-                return
-            }
-            guard !barOpen else { return }
-            switch direction {
-            case .left: step(-1)
-            case .right: step(1)
-            case .down: openBar()
-            default: break
-            }
-        }
+        .onMoveCommand(perform: handleMove)
         .onExitCommand {
             if confirmingDelete { cancelDelete() }
             else if barOpen { closeBar() }
@@ -248,6 +225,14 @@ struct ViewerScreen: View {
             // can be inspected on a machine with no simulator GUI. Debug only.
             if ProcessInfo.processInfo.environment["KINO_BAR"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { openBar() }
+                // The same handler the remote reaches, so a screenshot can show
+                // the bar and a jump without a remote on the machine.
+                if let raw = ProcessInfo.processInfo.environment["KINO_SEEK"],
+                   let seconds = Double(raw) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                        handleMove(seconds < 0 ? .left : .right)
+                    }
+                }
             }
             // The confirmation layer, for a screenshot of the question itself.
             if ProcessInfo.processInfo.environment["KINO_CONFIRM"] == "1" {
@@ -258,10 +243,7 @@ struct ViewerScreen: View {
             }
             #endif
         }
-        .onDisappear {
-            stopPlayback()
-            discardWarm()
-        }
+        .onDisappear { stopPlayback() }
     }
 
     // MARK: - The image surface
@@ -349,6 +331,9 @@ struct ViewerScreen: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 20)
+        // Not the full 16:9 width: a read-out that runs edge to edge reads as a
+        // system banner rather than as this picture's transport.
+        .frame(maxWidth: 1240)
         .kinoGlass(TVTheme.rCard)
         // A bar that cannot take focus is not allowed to take presses either:
         // the person is aiming at the video, not at this.
@@ -437,6 +422,37 @@ struct ViewerScreen: View {
 
     // MARK: - Actions
 
+    /// Every direction press in the viewer, in one place.
+    ///
+    /// A video and a still disagree about what ← → mean while the bar is up,
+    /// and that is the whole of the ambiguity here, so it is worth being able to
+    /// read it in one screenful.
+    private func handleMove(_ direction: MoveCommandDirection) {
+        guard !confirmingDelete else { return }
+        if photo?.isVideo == true {
+            switch direction {
+            case .down: openBar()
+            case .up: closeBar()
+            // With the bar open, ← → are the ten-second jumps. With it closed
+            // they still walk to the neighbouring photograph, which is the only
+            // way out of a video that is not worth watching to the end.
+            case .left:
+                if barOpen { seek(by: -10) } else { step(-1) }
+            case .right:
+                if barOpen { seek(by: 10) } else { step(1) }
+            default: break
+            }
+            return
+        }
+        guard !barOpen else { return }
+        switch direction {
+        case .left: step(-1)
+        case .right: step(1)
+        case .down: openBar()
+        default: break
+        }
+    }
+
     private func step(_ delta: Int) {
         let next = index + delta
         if photos.indices.contains(next) {
@@ -460,9 +476,7 @@ struct ViewerScreen: View {
     private func land(on next: Int) {
         index = next
         restartHintFade()
-        // The player being left behind is kept: stepping back is the most common
-        // move after stepping forward, and its buffers are still there.
-        stopPlayback(keepingWarm: true)
+        stopPlayback()
         startPlaybackIfNeeded()
     }
 
@@ -596,7 +610,6 @@ struct ViewerScreen: View {
 
     private func close() {
         stopPlayback()
-        discardWarm()
         onClose(index, didDelete)
     }
 
@@ -613,34 +626,43 @@ struct ViewerScreen: View {
         guard proxy.start() else { return }
         self.proxy = proxy
 
-        // A player prepared while the previous photograph was on screen is the
-        // reason stepping to the next video does not wait for a connection.
-        guard let item = takeWarm(photo) ?? makePlayer(photo) else { return }
-        player = item
+        guard let made = makePlayer(photo) else { return }
+        player = made
         videoReady = false
         startProgressPolling()
         // A Live Photo's motion is video too. Leaving `playingVideoPart` false
         // for one kept the still on screen while the player ran behind it, so
         // the motion played with sound only.
         playingVideoPart = true
-        item.play()
+        wantsPlayback = true
+        // A stall is a dip in the download, not a decision and not a failure.
+        // Automatic waiting is switched off (see `makePlayer`), and the price of
+        // that is exactly this: the player stops and stays stopped until it is
+        // told to go again. Without this the video froze on a frame with several
+        // seconds of it already buffered and never moved on.
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled, object: made.currentItem, queue: .main
+        ) { [weak made] _ in
+            guard let made else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard wantsPlayback, let player, player === made,
+                      player.timeControlStatus != .playing else { return }
+                player.play()
+            }
+        }
+        made.play()
         if photo.isLivePhoto {
             // Motion is a flourish, not a state: it plays once and the still
             // beneath it takes over again.
             endObserver = NotificationCenter.default.addObserver(
                 forName: .AVPlayerItemDidPlayToEndTime,
-                object: item.currentItem,
+                object: made.currentItem,
                 queue: .main
             ) { _ in
                 playingVideoPart = false
             }
         }
-        warmNeighbours()
-    }
-
-    private func takeWarm(_ photo: Photo) -> AVPlayer? {
-        guard let prepared = warm.removeValue(forKey: photo.id) else { return nil }
-        return prepared.player
     }
 
     /// The player for the photograph on screen.
@@ -660,35 +682,6 @@ struct ViewerScreen: View {
         return player
     }
 
-    /// The same player, kept for the step back.
-    private func makeWarm(_ photo: Photo) -> WarmPlayer? {
-        guard let proxy, let url = proxy.url(for: photo.videoPath(client)) else { return nil }
-        return WarmPlayer(url: url)
-    }
-
-    /// Keeps the photograph before and after this one prepared, and drops
-    /// everything else: two buffered videos is the whole budget.
-    private func warmNeighbours() {
-        guard let current = photo else { return }
-        let neighbours = [-1, 1]
-            .map { index + $0 }
-            .filter { photos.indices.contains($0) }
-            .map { photos[$0] }
-
-        for candidate in neighbours
-        where candidate.isVideo || candidate.isLivePhoto {
-            guard candidate.id != current.id, warm[candidate.id] == nil,
-                  let made = makeWarm(candidate) else { continue }
-            warm[candidate.id] = made
-        }
-
-        let allowed = Set(neighbours.map(\.id))
-        for id in Array(warm.keys) where !allowed.contains(id) {
-            warm[id]?.cancel()
-            warm[id] = nil
-        }
-    }
-
     private func playMotionOnce() {
         guard let player, let photo else { return }
         if photo.isVideo { toggleVideo(); return }
@@ -700,6 +693,7 @@ struct ViewerScreen: View {
     private func toggleVideo() {
         guard let player else { return }
         if player.timeControlStatus == .playing {
+            wantsPlayback = false
             player.pause()
             return
         }
@@ -710,36 +704,35 @@ struct ViewerScreen: View {
         if end.isFinite, end > 0, player.currentTime().seconds >= end - 0.15 {
             player.seek(to: .zero)
         }
+        wantsPlayback = true
         player.play()
     }
 
-    /// Ends playback, and hands the player that was on screen to the warm cache
-    /// on a step: the photograph just left is the one the person most often
-    /// steps back to.
-    private func stopPlayback(keepingWarm: Bool = false) {
+    /// Ends playback.
+    ///
+    /// There is no warm cache any more. Keeping the previous and next video
+    /// buffered sounds free and is not: each held player goes on reading its own
+    /// file, so watching one clip meant three were being pulled off the NAS at
+    /// once, and the one on screen was the one that starved.
+    private func stopPlayback() {
         progressTask?.cancel()
         progressTask = nil
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
         }
-        if let player {
-            player.pause()
-            if keepingWarm, let photo, photo.isVideo || photo.isLivePhoto {
-                warm[photo.id] = WarmPlayer(player: player)
-            }
+        if let stallObserver {
+            NotificationCenter.default.removeObserver(stallObserver)
+            self.stallObserver = nil
         }
+        wantsPlayback = false
+        player?.pause()
         player = nil
         videoReady = false
         playingVideoPart = false
         progress = 0
         elapsed = 0
         duration = 0
-    }
-
-    private func discardWarm() {
-        for held in warm.values { held.cancel() }
-        warm.removeAll()
     }
 
     /// One poll for the whole bar: elapsed, remaining and the fill. Half a second
@@ -749,12 +742,7 @@ struct ViewerScreen: View {
         progressTask = Task {
             while !Task.isCancelled {
                 if let player, let item = player.currentItem {
-                    #if DEBUG
-                    if ProcessInfo.processInfo.environment["KINO_TRACE"] == "1" {
-                        let line = "[player] status=\(item.status.rawValue) tcs=\(player.timeControlStatus.rawValue) pos=\(String(format: "%.2f", player.currentTime().seconds)) dur=\(String(format: "%.2f", item.duration.seconds)) ready=\(videoReady) part=\(playingVideoPart) err=\(item.error.map { "\($0)" } ?? "-")\n"
-                        FileHandle.standardError.write(Data(line.utf8))
-                    }
-                    #endif
+                    tracePlayback(player, item)
                     let total = item.duration.seconds
                     let now = player.currentTime().seconds
                     if total.isFinite, total > 0 {
@@ -769,6 +757,28 @@ struct ViewerScreen: View {
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
+    }
+
+    /// The same kind of switch `StreamProxy` has. A video that will not start
+    /// looks identical whether the bytes never arrived or the player stopped on
+    /// purpose, and this is the one line that tells them apart.
+    ///
+    ///     SIMCTL_CHILD_KINO_TRACE=1 ... xcrun simctl launch --console-pty
+    private func tracePlayback(_ player: AVPlayer, _ item: AVPlayerItem) {
+        #if DEBUG
+        guard ProcessInfo.processInfo.environment["KINO_TRACE"] == "1" else { return }
+        let buffered = item.loadedTimeRanges
+            .map { String(format: "%.1f+%.1f", $0.timeRangeValue.start.seconds, $0.timeRangeValue.duration.seconds) }
+            .joined(separator: ",")
+        let line = "[player] tcs=\(player.timeControlStatus.rawValue)"
+            + " pos=\(String(format: "%.2f", player.currentTime().seconds))"
+            + " dur=\(String(format: "%.1f", item.duration.seconds))"
+            + " keep=\(item.isPlaybackLikelyToKeepUp)"
+            + " empty=\(item.isPlaybackBufferEmpty)"
+            + " wait=\(player.reasonForWaitingToPlay?.rawValue ?? "-")"
+            + " buf=[\(buffered)]\n"
+        FileHandle.standardError.write(Data(line.utf8))
+        #endif
     }
 
     // MARK: - Index hint
@@ -787,44 +797,6 @@ struct ViewerScreen: View {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             hintVisible = false
         }
-    }
-}
-
-/// A player prepared one step before it is needed.
-///
-/// Creating the player is what makes it read the file's header and its index, so
-/// the step after this one lands on a clip that already knows where its frames
-/// are. That is the whole job: it is warmed, not started.
-///
-/// It used to preroll as well, and that killed the app. `preroll(atRate:)` raises
-/// an Objective-C exception if the player is not in a state to serve it, and the
-/// status observation fires on a thread where that exception is fatal — the
-/// viewer died with SIGABRT in `-[AVPlayer prerollAtRate:completionHandler:]`.
-/// The index read is the part that saves time anyway, and it happens on its own.
-///
-/// `isMuted` is not set: the warm player is never told to play, and a player at
-/// rest makes no sound.
-final class WarmPlayer {
-    let player: AVPlayer
-
-    init(url: URL) {
-        player = AVPlayer(url: url)
-        player.actionAtItemEnd = .pause
-        // Warm, not greedy: a neighbour that buffers megabytes in the
-        // background takes the bandwidth of the clip someone is watching.
-        player.currentItem?.preferredForwardBufferDuration = 1
-        player.automaticallyWaitsToMinimizeStalling = false
-    }
-
-    /// A player that has already been on screen. Nothing to prepare: its buffers
-    /// are the reason it is worth keeping.
-    init(player: AVPlayer) {
-        self.player = player
-        player.pause()
-    }
-
-    func cancel() {
-        player.pause()
     }
 }
 

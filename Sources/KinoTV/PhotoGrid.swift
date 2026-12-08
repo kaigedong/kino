@@ -36,12 +36,73 @@ struct PhotoTile: View {
     }
 }
 
+/// Where the highlight belongs after the view hierarchy has changed.
+///
+/// tvOS keeps no memory of this by itself. Whenever the thing holding the focus
+/// is disabled or removed — the viewer covering a grid, a pushed screen
+/// replacing the wall it came from — the focus engine starts again from the
+/// first focusable thing it can find, which is the tab bar at the top of the
+/// screen. That is the mechanism behind both bugs this file exists to prevent:
+/// a person who drilled into a subcategory landing on nothing, and a person who
+/// closed a video landing back on the first tile of the day.
+///
+/// So the views that can take focus back say how they are identified, and the
+/// screen that caused the change names the one it wants:
+///
+///     .cell(group: "timeline:2026-12-06", index: 7)   // the eighth photograph
+///     .control("album31")                             // the album card
+///
+/// Anything that matches consumes the request and clears it; anything that does
+/// not match ignores it. A request never survives a mismatched screen, so a
+/// stale one cannot move the focus somewhere the person did not ask for.
+@MainActor
+@Observable
+final class FocusRelay {
+    enum Target: Equatable {
+        /// One cell of a photograph grid, named by the grid's group.
+        case cell(group: String, index: Int)
+        /// One card or chip, named by its key.
+        case control(String)
+    }
+
+    var pending: Target?
+
+    func focus(_ target: Target?) {
+        pending = target
+    }
+
+    /// A request that belongs to a group of cells: the grid consumes it.
+    func takeCell(group: String) -> Int? {
+        guard case let .cell(requested, index) = pending, requested == group else {
+            return nil
+        }
+        pending = nil
+        return index
+    }
+
+    /// A request that belongs to one control: the control consumes it.
+    func takeControl(_ key: String) -> Bool {
+        guard case let .control(requested) = pending, requested == key else {
+            return false
+        }
+        pending = nil
+        return true
+    }
+}
+
 /// A grid of photographs that are not one day: an album, a person, a category,
 /// a search result. The viewer steps through exactly this list.
 struct PhotoGrid: View {
     let photos: [Photo]
     let client: FnOSClient
+    /// Which list this is, for the focus relay. Two grids can be on screen at
+    /// once — every day of a growth album has its own — and only the one that
+    /// was left should take the highlight back.
+    var group: String = ""
     let onOpen: ([Photo], Int) -> Void
+
+    @Environment(FocusRelay.self) private var relay
+    @FocusState private var focus: Int?
 
     private static let columns = [
         GridItem(.adaptive(minimum: TVTheme.tile, maximum: TVTheme.tile), spacing: TVTheme.tileGap)
@@ -56,8 +117,21 @@ struct PhotoGrid: View {
                     PhotoTile(photo: photo, client: client)
                 }
                 .buttonStyle(.card)
+                .focused($focus, equals: position)
             }
         }
+        .onAppear { restoreFocus() }
+        .onChange(of: relay.pending) { _, _ in restoreFocus() }
+        .onChange(of: photos.count) { _, _ in restoreFocus() }
+    }
+
+    private func restoreFocus() {
+        guard !photos.isEmpty, let requested = relay.takeCell(group: group) else { return }
+        let clamped = min(max(requested, 0), photos.count - 1)
+        // The request usually arrives in the same update that re-enables this
+        // grid (the viewer closing, a screen being pushed). Assigning the focus
+        // in that pass is dropped by the focus engine; one turn later it lands.
+        DispatchQueue.main.async { focus = clamped }
     }
 }
 
@@ -106,20 +180,49 @@ extension CoverCard where Footer == EmptyView {
 }
 
 /// A grid of cover cards, for walls of albums, people and categories.
+///
+/// The wall builds the button rather than the caller so every card is named in
+/// the focus relay: coming back out of a pushed screen has to put the highlight
+/// back on the card that opened it, and only a control that knows its own key
+/// can accept that request.
 struct CoverWall<Item: Identifiable, Card: View>: View {
     let items: [Item]
+    /// Prefix of the card's focus key: `album`, `person`, `scene`, `media`. It
+    /// has to agree with the route's `originKey` or the card will not be found.
+    let keyPrefix: String
+    let action: (Item) -> Void
     @ViewBuilder let card: (Item) -> Card
+
+    @Environment(FocusRelay.self) private var relay
+    @FocusState private var focus: String?
 
     private static var columns: [GridItem] {
         [GridItem(.adaptive(minimum: TVTheme.tile, maximum: TVTheme.tile), spacing: TVTheme.tileGap)]
     }
 
+    private func key(_ item: Item) -> String { "\(keyPrefix)\(item.id)" }
+
     var body: some View {
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: TVTheme.tileGap + 8) {
             ForEach(items) { item in
-                card(item)
+                Button {
+                    action(item)
+                } label: {
+                    card(item)
+                }
+                .buttonStyle(.card)
+                .focused($focus, equals: key(item))
             }
         }
+        .onAppear { restoreFocus() }
+        .onChange(of: relay.pending) { _, _ in restoreFocus() }
+    }
+
+    private func restoreFocus() {
+        guard case let .control(requested) = relay.pending,
+              items.contains(where: { key($0) == requested }),
+              relay.takeControl(requested) else { return }
+        DispatchQueue.main.async { focus = requested }
     }
 }
 
@@ -142,6 +245,32 @@ struct SectionHeader: View {
     }
 }
 
+/// The way out of a pushed screen, on screen.
+///
+/// Menu is the way a person expects to go back, and it works from anywhere now
+/// that the tab bar owns the route. This exists for the case where Menu is not
+/// enough: a screen whose list came back empty has nothing to put the highlight
+/// on, so without a control of its own it is a page with no focus and no clue.
+/// With the chip in the header there is always somewhere for the focus to land,
+/// and the way out is visible rather than remembered.
+struct BackChip: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 20, weight: .semibold))
+                Text("返回").font(TVTheme.meta)
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: 118, minHeight: 56)
+        }
+        .buttonStyle(.card)
+        .accessibilityLabel(Text("返回上一级"))
+    }
+}
+
 /// A list screen: title, optional note, and a grid. Used by every pushed page
 /// (one album, one person, one category, the favourites, the recycle bin).
 struct PhotoListScreen: View {
@@ -149,18 +278,32 @@ struct PhotoListScreen: View {
     var subtitle: String?
     let photos: [Photo]
     let client: FnOSClient
+    /// Which list this is, for the focus relay and for the viewer's return trip.
+    var group: String = ""
     let onOpen: ([Photo], Int) -> Void
     /// True until the first load finishes: an empty list still loading is not
     /// the same thing as an empty list.
     var loading = false
     var emptyText = "这里没有可显示的照片"
+    /// Nil at a tab root; set on a pushed screen. Menu is handled by the tab bar
+    /// that owns the route; this is the on-screen chip and its only job is to
+    /// call the same pop.
+    var onBack: (() -> Void)?
+
+    @Environment(FocusRelay.self) private var relay
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                SectionHeader(title: title,
-                              subtitle: subtitle.map { $0.isEmpty ? "" : $0 })
-                    .padding(.top, 24)
+                HStack(alignment: .center, spacing: 22) {
+                    if let onBack {
+                        BackChip(action: onBack)
+                    }
+                    SectionHeader(title: title,
+                                  subtitle: subtitle.map { $0.isEmpty ? "" : $0 })
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 24)
 
                 if photos.isEmpty {
                     if loading {
@@ -172,12 +315,22 @@ struct PhotoListScreen: View {
                             .padding(.top, 40)
                     }
                 } else {
-                    PhotoGrid(photos: photos, client: client, onOpen: onOpen)
+                    PhotoGrid(photos: photos, client: client, group: group, onOpen: onOpen)
                 }
             }
             .padding(.horizontal, TVTheme.gutter)
             .padding(.bottom, 60)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear {
+            // Focus belongs on the first photograph of a screen that was just
+            // pushed, not on the tab bar it was pushed from. Asking the grid for
+            // cell 0 covers the load that is still in flight: the grid claims
+            // the request when it appears.
+            relay.focus(.cell(group: group, index: 0))
+        }
+        .onExitCommand {
+            if let onBack { onBack() }
         }
     }
 }
@@ -189,7 +342,9 @@ struct MediaTypeScreen: View {
     let title: String
     let token: String
     let client: FnOSClient
+    var group: String = ""
     let onOpen: ([Photo], Int) -> Void
+    var onBack: (() -> Void)?
 
     @State private var photos: [Photo] = []
     @State private var loaded = false
@@ -200,8 +355,10 @@ struct MediaTypeScreen: View {
             subtitle: photos.isEmpty ? nil : "\(photos.count) 张",
             photos: photos,
             client: client,
+            group: group,
             onOpen: { list, index in onOpen(list, index) },
-            loading: !loaded
+            loading: !loaded,
+            onBack: onBack
         )
         .task {
             if let page = try? await client.search(filters: [.init(name: "file_type", value: token)]) {
@@ -219,10 +376,18 @@ struct ShortcutRow: View {
         let id: String
         let title: String
         let symbol: String
+
+        /// The chip's name in the focus relay; the 照片 tab's routes use the
+        /// same string as their `originKey`, so coming back from a shortcut puts
+        /// the highlight on the chip that was pressed.
+        var key: String { "shortcut:\(id)" }
     }
 
     let shortcuts: [Shortcut]
     let action: (Shortcut) -> Void
+
+    @Environment(FocusRelay.self) private var relay
+    @FocusState private var focus: String?
 
     var body: some View {
         HStack(spacing: 16) {
@@ -236,8 +401,55 @@ struct ShortcutRow: View {
                         .frame(minWidth: 132, minHeight: 52)
                 }
                 .buttonStyle(.card)
+                .focused($focus, equals: shortcut.key)
             }
             Spacer(minLength: 0)
         }
+        .onAppear { restoreFocus() }
+        .onChange(of: relay.pending) { _, _ in restoreFocus() }
+    }
+
+    private func restoreFocus() {
+        guard case let .control(requested) = relay.pending,
+              shortcuts.contains(where: { $0.key == requested }),
+              relay.takeControl(requested) else { return }
+        DispatchQueue.main.async { focus = requested }
+    }
+}
+
+/// One screen over another, with a back press we handle ourselves.
+///
+/// `NavigationStack` was doing this, and on the TV the Menu button sometimes
+/// left the app instead of going back: the press reached the shell even though a
+/// screen was pushed. Owning the route makes the behaviour the same everywhere
+/// and, unlike the system stack, it also swallows Menu at the root — a tab is
+/// not a place the app should quit from.
+struct ScreenDeck<Root: View, Detail: View>: View {
+    let isShowingDetail: Bool
+    let onBack: () -> Void
+    @ViewBuilder let root: () -> Root
+    @ViewBuilder let detail: () -> Detail
+
+    var body: some View {
+        ZStack {
+            root()
+                .opacity(isShowingDetail ? 0 : 1)
+                .disabled(isShowingDetail)
+                .allowsHitTesting(!isShowingDetail)
+
+            if isShowingDetail {
+                detail()
+                    .transition(.opacity)
+            }
+        }
+        // The deck answers Menu itself. The screens inside it answer too, and
+        // the inner handler is the one that runs when the focus is in the
+        // detail; this is the safety net for a detail that has no focusable
+        // content of its own — without it a press that reaches nothing here
+        // would be swallowed by the tab bar and the screen would look frozen.
+        .onExitCommand {
+            if isShowingDetail { onBack() }
+        }
+        .animation(TVTheme.spring, value: isShowingDetail)
     }
 }
