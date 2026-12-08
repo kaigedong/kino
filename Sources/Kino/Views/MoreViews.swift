@@ -73,7 +73,13 @@ struct SearchView: View {
                 )
             } else if let client = model.client {
                 ScrollView {
-                    PhotoDayList(photos: results, client: client, emptyNote: "没有匹配的照片") { photos, index in
+                    PhotoDayList(
+                        photos: results,
+                        client: client,
+                        emptyNote: "没有匹配的照片",
+                        selectedIds: model.selectedIds,
+                        onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil
+                    ) { photos, index in
                         model.open(photos, at: index)
                     }
                 }
@@ -113,7 +119,13 @@ struct PhotoListSection: View {
                 EmptyState(symbol: symbol, title: emptyTitle, detail: model.errorText ?? emptyDetail)
             } else if let client = model.client {
                 ScrollView {
-                    PhotoDayList(photos: photos, client: client, emptyNote: "没有照片") { list, index in
+                    PhotoDayList(
+                        photos: photos,
+                        client: client,
+                        emptyNote: "没有照片",
+                        selectedIds: model.selectedIds,
+                        onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil
+                    ) { list, index in
                         model.open(list, at: index, context: context)
                     }
                 }

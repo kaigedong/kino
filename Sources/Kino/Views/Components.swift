@@ -91,12 +91,17 @@ extension View {
 struct PhotoCell: View {
     let photo: Photo
     let client: FnOSClient
+    /// Non-nil turns a click into a selection toggle instead of opening the
+    /// viewer. Selection is a mode, so the cell has to know which mode it is in
+    /// rather than deciding per tap.
+    var onToggle: (() -> Void)? = nil
+    var isSelected: Bool = false
     let onOpen: () -> Void
 
     @State private var hovering = false
 
     var body: some View {
-        Button(action: onOpen) {
+        Button(action: { onToggle?() ?? onOpen() }) {
             ZStack(alignment: .bottomLeading) {
                 Thumbnail(path: photo.thumbPath(.m, client), client: client)
 
@@ -112,7 +117,25 @@ struct PhotoCell: View {
             .clipShape(RoundedRectangle(cornerRadius: Theme.rTile, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.rTile, style: .continuous)
-                    .strokeBorder(.white.opacity(hovering ? 0.5 : 0.07), lineWidth: hovering ? 1.5 : 1)
+                    .strokeBorder(
+                        isSelected ? Color.accentColor : .white.opacity(hovering ? 0.5 : 0.07),
+                        lineWidth: isSelected ? 3 : (hovering ? 1.5 : 1)
+                    )
+            }
+            .overlay(alignment: .topTrailing) {
+                if onToggle != nil {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 15, weight: .semibold))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, isSelected ? Color.accentColor : .black.opacity(0.35))
+                        .padding(6)
+                }
+            }
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: Theme.rTile, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.14))
+                }
             }
             .overlay(alignment: .topTrailing) {
                 if photo.isRaw == true {
@@ -134,7 +157,8 @@ struct PhotoCell: View {
         // A grid of unlabelled buttons is unusable with VoiceOver, and an
         // accessibility label is also what makes the cell addressable at all.
         .accessibilityLabel(Text(photo.fileName ?? (photo.isVideo ? "视频" : "照片")))
-        .accessibilityHint(Text(photo.isVideo ? "播放视频" : "打开查看器"))
+        .accessibilityHint(Text(onToggle != nil ? (isSelected ? "取消选择" : "选择")
+                                               : (photo.isVideo ? "播放视频" : "打开查看器")))
     }
 }
 
@@ -153,6 +177,8 @@ struct DayBlock: View {
     var trailing: String? = nil
     let photos: [Photo]
     let client: FnOSClient
+    var selectedIds: Set<Int> = []
+    var onToggle: ((Photo) -> Void)? = nil
     let onOpen: (Int) -> Void
 
     var body: some View {
@@ -175,8 +201,13 @@ struct DayBlock: View {
 
             JustifiedLayout {
                 ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
-                    PhotoCell(photo: photo, client: client) { onOpen(index) }
-                        .photoAspect(photo.aspect)
+                    PhotoCell(
+                        photo: photo,
+                        client: client,
+                        onToggle: onToggle.map { toggle in { toggle(photo) } },
+                        isSelected: selectedIds.contains(photo.id)
+                    ) { onOpen(index) }
+                    .photoAspect(photo.aspect)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -205,6 +236,8 @@ struct PhotoDayList: View {
     let photos: [Photo]
     let client: FnOSClient
     var emptyNote: String = "没有可显示的照片"
+    var selectedIds: Set<Int> = []
+    var onToggle: ((Photo) -> Void)? = nil
     let onOpen: ([Photo], Int) -> Void
 
     private struct Group: Identifiable {
@@ -254,7 +287,9 @@ struct PhotoDayList: View {
                         label: nil,
                         trailing: "\(g.items.count) 张",
                         photos: g.items,
-                        client: client
+                        client: client,
+                        selectedIds: selectedIds,
+                        onToggle: onToggle
                     ) { local in
                         onOpen(photos, g.start + local)
                     }
@@ -270,6 +305,8 @@ struct PhotoDayList: View {
 struct DaySection: View {
     let day: TimelineDay
     let client: FnOSClient
+    var selectedIds: Set<Int> = []
+    var onToggle: ((Photo) -> Void)? = nil
     let onOpen: ([Photo], Int) -> Void
 
     @State private var photos: [Photo] = []
@@ -328,8 +365,13 @@ struct DaySection: View {
 
     private var row: some View {
         ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
-            PhotoCell(photo: photo, client: client) { onOpen(photos, index) }
-                .photoAspect(photo.aspect)
+            PhotoCell(
+                photo: photo,
+                client: client,
+                onToggle: onToggle.map { toggle in { toggle(photo) } },
+                isSelected: selectedIds.contains(photo.id)
+            ) { onOpen(photos, index) }
+            .photoAspect(photo.aspect)
         }
     }
 

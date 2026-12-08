@@ -83,6 +83,9 @@ struct PeopleView: View {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 22) {
                         ForEach(model.people) { person in
+                            Button {
+                                Task { await model.openPerson(person) }
+                            } label: {
                             VStack(spacing: 8) {
                                 Color.clear
                                     .aspectRatio(1, contentMode: .fit)
@@ -101,6 +104,8 @@ struct PeopleView: View {
                                 Text("\(person.count) 张")
                                     .font(Theme.micro).foregroundStyle(.tertiary)
                             }
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(Theme.gutter)

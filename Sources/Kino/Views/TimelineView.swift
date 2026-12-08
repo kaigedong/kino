@@ -19,7 +19,12 @@ struct TimelineView: View {
                     LazyVStack(alignment: .leading, spacing: Theme.sectionGap) {
                         ForEach(model.timeline) { day in
                             if let client = model.client {
-                                DaySection(day: day, client: client) { photos, index in
+                                DaySection(
+                                    day: day,
+                                    client: client,
+                                    selectedIds: model.selectedIds,
+                                    onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil
+                                ) { photos, index in
                                     model.open(photos, at: index)
                                 }
                             }

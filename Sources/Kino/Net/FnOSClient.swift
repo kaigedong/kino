@@ -176,6 +176,46 @@ struct FnOSClient {
 
     func imageData(_ path: String) async throws -> Data { try await raw(path) }
 
+    /// A byte range as a byte stream, so a large range can be forwarded while it
+    /// arrives instead of being buffered first. A player asks for whole files;
+    /// waiting for a buffered copy is what made playback time out.
+    func byteStream(path: String, offset: Int64, length: Int) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        guard let url = url(path) else { throw FnOSError.badURL }
+        var req = URLRequest(url: url)
+        req.setValue("bytes=\(offset)-\(offset + Int64(length) - 1)", forHTTPHeaderField: "Range")
+        req.setValue(Signer.authx(path: path), forHTTPHeaderField: "authx")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        let (bytes, resp) = try await session.bytes(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
+        if http.statusCode == 401 { throw FnOSError.unauthorized }
+        guard http.statusCode == 200 || http.statusCode == 206 else { throw FnOSError.http(http.statusCode) }
+        return (bytes, http)
+    }
+
+    /// One byte range of a stream. AVFoundation asks for ranges, never for whole
+    /// files, so a video has to be served the same way from here.
+    func streamRange(path: String, offset: Int64, length: Int) async throws -> (data: Data, total: Int64, contentType: String?) {
+        guard let url = url(path) else { throw FnOSError.badURL }
+        var req = URLRequest(url: url)
+        req.setValue("bytes=\(offset)-\(offset + Int64(length) - 1)", forHTTPHeaderField: "Range")
+        req.setValue(Signer.authx(path: path), forHTTPHeaderField: "authx")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
+        if http.statusCode == 401 { throw FnOSError.unauthorized }
+        guard http.statusCode == 200 || http.statusCode == 206 else { throw FnOSError.http(http.statusCode) }
+
+        var total: Int64 = Int64(data.count)
+        if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+           let slash = cr.lastIndex(of: "/"),
+           let n = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) {
+            total = n
+        } else if let len = http.value(forHTTPHeaderField: "Content-Length"), let n = Int64(len) {
+            total = n
+        }
+        return (data, total, http.value(forHTTPHeaderField: "Content-Type"))
+    }
+
     // MARK: - Endpoints
 
     func galleryTimeline() async throws -> TimelinePage {
@@ -254,6 +294,20 @@ struct FnOSClient {
     func magicSearch(_ keyword: String) async throws -> GalleryPage {
         try await post("/p/api/v1/magic-search/do",
                        json: ["keyword": keyword, "antiFilters": [String]()])
+    }
+
+    /// A person's photos. The endpoint wants the date window twice — once
+    /// snake_case, once camelCase — and rejects the request with
+    /// `code 400 invalid params` if either pair is missing, which is not a
+    /// guess: this is the parameter set the web app sends.
+    func personPhotos(personId: Int, limit: Int = 600) async throws -> GalleryPage {
+        let from = "2000:01:01 00:00:00", to = "2030:12:31 23:59:59"
+        return try await get("/p/api/v1/ai-person/photoLibrary/list", [
+            ("personId", "\(personId)"),
+            ("start_time", from), ("end_time", to),
+            ("startTime", from), ("endTime", to),
+            ("limit", "\(limit)"), ("offset", "0"),
+        ])
     }
 
     func searchFilters() async throws -> SearchFilterPage {

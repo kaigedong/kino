@@ -3,6 +3,9 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppModel.self) private var model
 
+    @State private var showingNewAlbum = false
+    @State private var showingAlbumPicker = false
+
     var body: some View {
         @Bindable var model = model
         return ZStack {
@@ -13,7 +16,25 @@ struct RootView: View {
                     sidebar
                         .navigationSplitViewColumnWidth(min: 190, ideal: Theme.sidebarWidth, max: 260)
                 } detail: {
-                    if let album = model.openAlbum {
+                    if let dest = model.destination, case .person(let person) = dest {
+                        CollectionDetailView(
+                            title: person.displayName,
+                            subtitle: person.count > 0 ? "\(person.count) 张" : nil,
+                            photos: model.destinationPhotos,
+                            client: model.client ?? FnOSClient(base: URL(string: "https://localhost")!, cookie: "")
+                        ) { list, index in
+                            model.open(list, at: index)
+                        }
+                        .navigationTitle(person.displayName)
+                        .toolbar {
+                            ToolbarItem(placement: .navigation) {
+                                Button { model.closeDestination() } label: {
+                                    Label("人物", systemImage: "chevron.left")
+                                }
+                                .keyboardShortcut("[", modifiers: .command)
+                            }
+                        }
+                    } else if let album = model.openAlbum {
                         AlbumDetailView(album: album)
                             .navigationTitle(album.name)
                             .toolbar {
@@ -33,6 +54,42 @@ struct RootView: View {
                     }
                 }
                 .navigationSplitViewStyle(.balanced)
+                .overlay(alignment: .bottom) {
+                    if model.isSelecting {
+                        BatchActionBar(
+                            count: model.selectedIds.count,
+                            allFavorited: model.allSelectedAreFavorites,
+                            onFavorite: { Task { await model.favoriteSelection(true) } },
+                            onUnfavorite: { Task { await model.favoriteSelection(false) } },
+                            onNewAlbum: { showingNewAlbum = true },
+                            onAddToAlbum: { showingAlbumPicker = true },
+                            onTrash: { Task { await model.trashSelection() } },
+                            onClear: { model.endSelecting() }
+                        )
+                        .transition(.opacity.combined(with: .scale(0.96, anchor: .bottom)))
+                    }
+                }
+                .sheet(isPresented: $showingNewAlbum) {
+                    NewAlbumSheet(
+                        photoCount: model.selectedIds.count,
+                        onCreate: { name in
+                            showingNewAlbum = false
+                            Task { await model.createAlbumFromSelection(name: name) }
+                        },
+                        onCancel: { showingNewAlbum = false }
+                    )
+                }
+                .sheet(isPresented: $showingAlbumPicker) {
+                    AlbumPickerSheet(
+                        albums: model.albums,
+                        photoCount: model.selectedIds.count,
+                        onPick: { album in
+                            showingAlbumPicker = false
+                            Task { await model.addSelection(to: album) }
+                        },
+                        onCancel: { showingAlbumPicker = false }
+                    )
+                }
             }
 
             if let index = model.viewerIndex, let client = model.client {
@@ -199,8 +256,28 @@ struct RootView: View {
         }
     }
 
+    /// Sections whose body is a photo grid, so selection makes sense there.
+    private var canSelect: Bool {
+        switch model.section {
+        case .photos, .favorites, .search, .trash, .shared: return true
+        case .albums, .people, .scenes, .tags, .places: return false
+        }
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        if canSelect, model.destination == nil, model.openAlbum == nil {
+            ToolbarItem(placement: .primaryAction) {
+                if model.isSelecting {
+                    Button("完成") { model.endSelecting() }
+                } else {
+                    Button { model.beginSelecting() } label: {
+                        Label("选择", systemImage: "checkmark.circle")
+                    }
+                    .help("选择多张照片后批量收藏、加入相册或删除")
+                }
+            }
+        }
         if model.section == .trash, !model.trash.isEmpty {
             ToolbarItem(placement: .primaryAction) {
                 Button(role: .destructive) {

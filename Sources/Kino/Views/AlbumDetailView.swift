@@ -25,7 +25,13 @@ struct AlbumDetailView: View {
                     // A growth album has its own timeline service that carries
                     // the child's age per day.
                     ForEach(days) { day in
-                        AlbumDaySection(day: day, albumId: album.albumId, client: client) { list, index in
+                        AlbumDaySection(
+                            day: day,
+                            albumId: album.albumId,
+                            client: client,
+                            selectedIds: model.selectedIds,
+                            onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil
+                        ) { list, index in
                             model.open(list, at: index)
                         }
                     }
@@ -33,7 +39,13 @@ struct AlbumDetailView: View {
                     // An ordinary album lists its photos through the gallery
                     // endpoint scoped by album_id — one endpoint for every
                     // listing in the app.
-                    PhotoDayList(photos: photos, client: client, emptyNote: "这个相册是空的") { list, index in
+                    PhotoDayList(
+                        photos: photos,
+                        client: client,
+                        emptyNote: "这个相册是空的",
+                        selectedIds: model.selectedIds,
+                        onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil
+                    ) { list, index in
                         model.open(list, at: index)
                     }
                 } else if let note {
@@ -68,6 +80,8 @@ struct AlbumDaySection: View {
     let day: TimelineDay
     let albumId: Int
     let client: FnOSClient
+    var selectedIds: Set<Int> = []
+    var onToggle: ((Photo) -> Void)? = nil
     let onOpen: ([Photo], Int) -> Void
 
     @State private var photos: [Photo] = []
@@ -103,8 +117,13 @@ struct AlbumDaySection: View {
                 } else {
                     JustifiedLayout {
                         ForEach(Array(photos.enumerated()), id: \.element.id) { index, photo in
-                            PhotoCell(photo: photo, client: client) { onOpen(photos, index) }
-                                .photoAspect(photo.aspect)
+                            PhotoCell(
+                                photo: photo,
+                                client: client,
+                                onToggle: onToggle.map { toggle in { toggle(photo) } },
+                                isSelected: selectedIds.contains(photo.id)
+                            ) { onOpen(photos, index) }
+                            .photoAspect(photo.aspect)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -135,6 +154,12 @@ struct VideoSheet: View {
     let client: FnOSClient
     @Environment(\.dismiss) private var dismiss
 
+    /// The proxy and the player are held in state: a proxy created inline inside
+    /// `body` would be deallocated on the next redraw and playback would stall
+    /// with no error at all.
+    @State private var proxy: StreamProxy?
+    @State private var player: AVPlayer?
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -148,19 +173,15 @@ struct VideoSheet: View {
                 VideoPlayer(player: player)
                     .frame(minWidth: 760, minHeight: 480)
             } else {
-                Text("无法播放这个视频").frame(minWidth: 760, minHeight: 480)
+                ProgressView().frame(minWidth: 760, minHeight: 480)
             }
         }
-    }
-
-    private var player: AVPlayer? {
-        guard let url = client.url(photo.videoPath(client)) else { return nil }
-        let asset = AVURLAsset(url: url, options: [
-            "AVURLAssetHTTPHeaderFieldsKey": [
-                "Cookie": client.cookie,
-                "authx": Signer.authx(path: photo.videoPath(client)),
-            ],
-        ])
-        return AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        .task {
+            guard player == nil else { return }
+            let proxy = StreamProxy(client: client)
+            guard proxy.start(), let url = proxy.url(for: photo.videoPath(client)) else { return }
+            self.proxy = proxy
+            player = AVPlayer(url: url)
+        }
     }
 }

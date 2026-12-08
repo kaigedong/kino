@@ -92,6 +92,128 @@ final class AppModel {
     var openAlbum: Album?
     var playingVideo: Photo?
 
+    // MARK: - Selection
+    //
+    // Selection is a mode, not a set of checkboxes that are always live: a
+    // grid where one click both selects and opens is ambiguous, so the mode is
+    // explicit and cleared when it ends.
+
+    var isSelecting = false
+    var selectedIds: Set<Int> = []
+    /// Favourite state captured at selection time, so the bar can offer the
+    /// inverse action without every list republishing its contents to the model.
+    private var selectionFavoriteFlags: [Int: Bool] = [:]
+
+    func beginSelecting() {
+        isSelecting = true
+        selectedIds = []
+    }
+
+    func endSelecting() {
+        isSelecting = false
+        selectedIds = []
+        selectionFavoriteFlags = [:]
+    }
+
+    func toggleSelection(_ photo: Photo) {
+        if selectedIds.contains(photo.id) {
+            selectedIds.remove(photo.id)
+            selectionFavoriteFlags[photo.id] = nil
+        } else {
+            selectedIds.insert(photo.id)
+            selectionFavoriteFlags[photo.id] = photo.isFavorite
+        }
+    }
+
+    var allSelectedAreFavorites: Bool {
+        !selectedIds.isEmpty && selectedIds.allSatisfy { selectionFavoriteFlags[$0] == true }
+    }
+
+    // MARK: - Batch writes
+
+    func favoriteSelection(_ on: Bool) async {
+        guard let client, !selectedIds.isEmpty else { return }
+        let ids = Array(selectedIds)
+        do {
+            try await client.setFavorite(ids, on: on)
+            endSelecting()
+            await afterWrite(on ? "已收藏 \(ids.count) 张" : "已取消收藏 \(ids.count) 张")
+        } catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    func trashSelection() async {
+        guard let client, !selectedIds.isEmpty else { return }
+        let ids = Array(selectedIds)
+        do {
+            try await client.moveToTrash(ids)
+            endSelecting()
+            await afterWrite("已把 \(ids.count) 张移到回收站")
+        } catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    func createAlbumFromSelection(name: String) async {
+        guard let client else { return }
+        let ids = Array(selectedIds)
+        do {
+            try await client.createAlbum(name: name, ids: ids)
+            endSelecting()
+            await afterWrite("已创建相册「\(name)」")
+            await load(.albums)
+        } catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    func addSelection(to album: Album) async {
+        guard let client, !selectedIds.isEmpty else { return }
+        let ids = Array(selectedIds)
+        do {
+            try await client.addToAlbum(ids: ids, albumId: album.albumId, albumName: album.name)
+            endSelecting()
+            await afterWrite("已加入「\(album.name)」")
+        } catch {
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    // MARK: - Who is on screen
+
+    enum Destination: Equatable {
+        case album(Album)
+        case person(Person)
+    }
+    var destination: Destination?
+    var destinationPhotos: [Photo]?
+    var personPhotosCache: [Int: [Photo]] = [:]
+
+    func openPerson(_ person: Person) async {
+        destination = .person(person)
+        if let cached = personPhotosCache[person.id] {
+            destinationPhotos = cached
+            return
+        }
+        destinationPhotos = nil
+        guard let client else { return }
+        do {
+            let page = try await client.personPhotos(personId: person.id)
+            let list = page.list ?? []
+            personPhotosCache[person.id] = list
+            destinationPhotos = list
+        } catch {
+            destinationPhotos = []
+            toast = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        }
+    }
+
+    func closeDestination() {
+        destination = nil
+        destinationPhotos = nil
+    }
+
     var viewerPhotos: [Photo] = []
     var viewerIndex: Int?
 
@@ -160,12 +282,19 @@ final class AppModel {
                 #if DEBUG
                 // Verification aid: opens the newest day's first photo so the
                 // viewer can be inspected without clicking. Debug builds only.
-                if ProcessInfo.processInfo.environment["KINO_OPEN"] == "1",
+                if let env = ProcessInfo.processInfo.environment["KINO_OPEN"],
                    let day = timeline.first, let date = day.date {
                     let first = try await client.gallery(
                         from: FnOSDate.startOfDay(date), to: FnOSDate.endOfDay(date))
                     if let list = first.list, !list.isEmpty {
-                        open(list, at: 0)
+                        if env == "1" {
+                            open(list, at: 0)
+                        } else if let n = Int(env) {
+                            // KINO_OPEN=<n> starts in selection mode with the
+                            // first n photos chosen.
+                            beginSelecting()
+                            for p in list.prefix(n) { toggleSelection(p) }
+                        }
                     }
                 }
                 #endif
