@@ -109,7 +109,15 @@ struct CarouselScreen: View {
                 }
                 .allowsHitTesting(false)
             } else {
-                ProgressView()
+                // The first photograph costs a day's worth of thumbnails, so
+                // say what is happening instead of showing a bare spinner on a
+                // black screen: that read as "the slideshow is stuck".
+                VStack(spacing: 14) {
+                    ProgressView()
+                    Text("正在挑一张照片…")
+                        .font(TVTheme.meta)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .focusable()
@@ -122,8 +130,14 @@ struct CarouselScreen: View {
     }
 
     private func run() async {
+        // The deck's `next()` is not free: it may ask the server for up to six
+        // days of photographs before it finds a landscape frame. Asking for the
+        // slide at the moment of the cut is what made the slideshow hang at the
+        // start of every slide; asking for it while the previous one is on
+        // screen moves that wait off the critical path.
+        var upcoming = await deck.next()
         while !Task.isCancelled {
-            guard let next = await deck.next() else { return }
+            guard let next = upcoming else { return }
             withAnimation(.easeInOut(duration: 0.6)) { shown = false }
             try? await Task.sleep(nanoseconds: 600_000_000)
             photo = next.photo
@@ -134,6 +148,8 @@ struct CarouselScreen: View {
             // fight and the picture jumps.
             try? await Task.sleep(nanoseconds: 300_000_000)
             zoomed = true
+            // Fetched during the slide, not before the cut.
+            upcoming = await deck.next()
             try? await Task.sleep(nanoseconds: Self.slideSeconds * 1_000_000_000 - 900_000_000)
         }
     }
