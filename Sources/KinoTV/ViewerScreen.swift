@@ -19,11 +19,6 @@ struct ViewerScreen: View {
     let client: FnOSClient
     let onClose: () -> Void
 
-    /// Walks to the next or previous day (or the next or previous list, for a
-    /// grid that has no days) when stepping off the end of what is loaded.
-    /// Returns nil at the true end of the collection.
-    typealias Extend = (_ direction: Int) async -> (photos: [Photo], index: Int, label: String?)?
-
     @Environment(TimelineStore.self) private var store
 
     @State private var photos: [Photo]
@@ -49,10 +44,10 @@ struct ViewerScreen: View {
     @State private var player: AVPlayer?
     @State private var playingVideoPart = false
 
-    private let extend: Extend?
+    private let extend: ViewerExtend?
 
     init(photos: [Photo], startIndex: Int, label: String? = nil,
-         client: FnOSClient, extend: Extend? = nil,
+         client: FnOSClient, extend: ViewerExtend? = nil,
          onClose: @escaping () -> Void) {
         self.client = client
         self.onClose = onClose

@@ -5,10 +5,9 @@ import SwiftUI
 struct RootView: View {
     @Environment(TimelineStore.self) private var store
 
-    /// The viewer is handed the photographs it steps through plus, for a
-    /// timeline run, the day they came from so it can walk into the next one.
+    /// The viewer is handed the photographs it steps through; walking past the
+    /// end is the opened screen's business, not this one's.
     @State private var viewer: ViewerRequest?
-    @State private var viewerDay: DayGroup?
 
     var body: some View {
         ZStack {
@@ -30,18 +29,8 @@ struct RootView: View {
                     startIndex: request.index,
                     label: request.label,
                     client: client,
-                    extend: { direction in
-                        // Only a timeline run has days to walk into; an album or
-                        // a search result ends where it ends.
-                        guard let day = viewerDay,
-                              let next = store.day(offsetBy: direction, from: day)
-                        else { return nil }
-                        let photos = await store.photos(for: next)
-                        guard !photos.isEmpty else { return nil }
-                        viewerDay = next
-                        return (photos, direction > 0 ? 0 : photos.count - 1, next.title)
-                    },
-                    onClose: { viewer = nil; viewerDay = nil }
+                    extend: request.extend,
+                    onClose: { viewer = nil }
                 )
                 .zIndex(10)
             }
@@ -54,20 +43,20 @@ struct RootView: View {
             // without a remote. Debug builds only.
             if ProcessInfo.processInfo.environment["KINO_OPEN"] == "1",
                let photo = await store.newestPhoto() {
-                viewer = ViewerRequest(photos: [photo], index: 0, label: nil, day: nil)
+                viewer = ViewerRequest(photos: [photo], index: 0, label: nil)
             } else if let raw = ProcessInfo.processInfo.environment["KINO_OPEN"],
                       let n = Int(raw), n > 1,
                       let day = await store.newestDay() {
                 let photos = await store.photos(for: day)
-                viewerDay = day
-                viewer = ViewerRequest(photos: photos, index: 0, label: day.title, day: day)
+                let walker = DayWalker(day: day, store: store)
+                viewer = ViewerRequest(photos: photos, index: 0, label: day.title,
+                                       extend: { direction in await walker.step(direction) })
             }
             #endif
         }
     }
 
     private func open(_ request: ViewerRequest) {
-        viewerDay = request.day
         viewer = request
     }
 

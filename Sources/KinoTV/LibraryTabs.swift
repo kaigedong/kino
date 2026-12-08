@@ -6,10 +6,18 @@ struct ViewerRequest: Identifiable {
     let id = UUID()
     let photos: [Photo]
     let index: Int
-    /// The day label for a timeline run; nil for a fixed list.
+    /// `12月7日 周一` for a day, an age for a growth album, nil for a flat list.
     let label: String?
-    /// Set only from the timeline, so sliding off a day walks into its neighbour.
-    let day: DayGroup?
+    /// Set when the run has neighbours to walk into: the timeline and a growth
+    /// album do, a search result or a person's photographs do not.
+    var extend: ViewerExtend?
+
+    init(photos: [Photo], index: Int, label: String?, extend: ViewerExtend? = nil) {
+        self.photos = photos
+        self.index = index
+        self.label = label
+        self.extend = extend
+    }
 }
 
 /// The five places an Apple TV app is allowed to have. Everything the Mac has in
@@ -85,6 +93,8 @@ private struct PhotosTab: View {
     let dayCount: Int
     let onOpen: (ViewerRequest) -> Void
 
+    @Environment(TimelineStore.self) private var store
+
     /// Where a shortcut leads. Favourites is a flag on the library; the media
     /// types are a filter on the search endpoint.
     private enum Route: Hashable, Identifiable {
@@ -126,8 +136,11 @@ private struct PhotosTab: View {
                     }
                 ),
                 onOpen: { photos, index, day in
-                    onOpen(ViewerRequest(photos: photos, index: index,
-                                         label: day.title, day: day))
+                    // A walker, not a captured day: the viewer slides from one
+                    // day into the next and has to remember where it is.
+                    let walker = DayWalker(day: day, store: store)
+                    onOpen(ViewerRequest(photos: photos, index: index, label: day.title,
+                                         extend: { direction in await walker.step(direction) }))
                 }
             )
             .navigationDestination(item: $route) { route in
@@ -136,7 +149,7 @@ private struct PhotosTab: View {
                     FavoritesScreen(client: client, onOpen: onOpen)
                 case let .media(token, title):
                     MediaTypeScreen(title: title, token: token, client: client) { list, index in
-                        onOpen(ViewerRequest(photos: list, index: index, label: nil, day: nil))
+                        onOpen(ViewerRequest(photos: list, index: index, label: nil))
                     }
                 }
             }
@@ -157,7 +170,7 @@ private struct FavoritesScreen: View {
             photos: photos,
             client: client,
             onOpen: { list, index in
-                onOpen(ViewerRequest(photos: list, index: index, label: nil, day: nil))
+                onOpen(ViewerRequest(photos: list, index: index, label: nil))
             },
             loading: !loaded,
             emptyText: "还没有收藏的照片"
@@ -250,6 +263,15 @@ private struct AlbumsTab: View {
             if let page = try? await client.albums() { own = page.list ?? [] }
             if let grants = try? await client.grants() { shared = grants.list ?? [] }
             loaded = true
+            #if DEBUG
+            // Verification aid: open one album by name at launch, so a pushed
+            // screen can be looked at without steering a remote through the
+            // wall. Debug builds only, the same idea as KINO_SECTION on the Mac.
+            if let wanted = ProcessInfo.processInfo.environment["KINO_ALBUM"],
+               let match = (own + shared).first(where: { $0.name == wanted }) {
+                opened = match
+            }
+            #endif
         }
     }
 }
@@ -262,23 +284,31 @@ private struct AlbumScreen: View {
     @State private var loaded = false
 
     var body: some View {
-        PhotoListScreen(
-            title: album.name,
-            subtitle: photos.isEmpty ? nil : "\(photos.count) 项",
-            photos: photos,
-            client: client,
-            onOpen: { list, index in
-                onOpen(ViewerRequest(photos: list, index: index, label: nil, day: nil))
-            },
-            loading: !loaded
-        )
-        .task {
-            // `gallery/getList?album_id` would return the whole library for
-            // someone else's album; this is the endpoint that really scopes.
-            if let page = try? await client.albumPhotos(albumId: album.albumId) {
-                photos = page.list ?? []
+        Group {
+            if album.isBabyAlbum {
+                // A growth album is the only album with a timeline of its own,
+                // and the only one whose days carry an age.
+                GrowthAlbumScreen(album: album, client: client, onOpen: onOpen)
+            } else {
+                PhotoListScreen(
+                    title: album.name,
+                    subtitle: photos.isEmpty ? nil : "\(photos.count) 项",
+                    photos: photos,
+                    client: client,
+                    onOpen: { list, index in
+                        onOpen(ViewerRequest(photos: list, index: index, label: nil))
+                    },
+                    loading: !loaded
+                )
+                .task {
+                    // `gallery/getList?album_id` would return the whole library
+                    // for someone else's album; this one really scopes.
+                    if let page = try? await client.albumPhotos(albumId: album.albumId) {
+                        photos = page.list ?? []
+                    }
+                    loaded = true
+                }
             }
-            loaded = true
         }
     }
 }
@@ -344,7 +374,7 @@ private struct PersonScreen: View {
             photos: photos,
             client: client,
             onOpen: { list, index in
-                onOpen(ViewerRequest(photos: list, index: index, label: nil, day: nil))
+                onOpen(ViewerRequest(photos: list, index: index, label: nil))
             },
             loading: !loaded
         )
@@ -467,7 +497,7 @@ private struct SceneScreen: View {
             photos: photos,
             client: client,
             onOpen: { list, index in
-                onOpen(ViewerRequest(photos: list, index: index, label: nil, day: nil))
+                onOpen(ViewerRequest(photos: list, index: index, label: nil))
             },
             loading: !loaded
         )
@@ -491,7 +521,7 @@ private struct MediaScreen: View {
         MediaTypeScreen(title: category.displayName,
                         token: category.fileTypeToken,
                         client: client) { list, index in
-            onOpen(ViewerRequest(photos: list, index: index, label: nil, day: nil))
+            onOpen(ViewerRequest(photos: list, index: index, label: nil))
         }
     }
 }
