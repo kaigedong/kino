@@ -53,13 +53,24 @@ struct LibraryTabs: View {
     let client: FnOSClient
     let months: [MonthSection]
     let dayCount: Int
+    /// True while a photograph is open over the tabs, so the slideshow does not
+    /// start on top of someone who is looking at something.
+    let viewerOpen: Bool
     let onOpen: (ViewerRequest) -> Void
 
+    @Environment(TimelineStore.self) private var store
     @State private var selection = TVTab.photos
+    @State private var carousel = false
+    /// Last time a remote button was seen. The slideshow enters after five
+    /// minutes of it not moving.
+    @State private var lastInput = Date()
+
+    private static let idleSeconds: TimeInterval = 300
 
     var body: some View {
         TabView(selection: $selection) {
-            PhotosTab(client: client, months: months, dayCount: dayCount, onOpen: onOpen)
+            PhotosTab(client: client, months: months, dayCount: dayCount,
+                      onOpen: onOpen, onCarousel: { carousel = true })
                 .tabItem { Label(TVTab.photos.title, systemImage: TVTab.photos.symbol) }
                 .tag(TVTab.photos)
 
@@ -79,6 +90,26 @@ struct LibraryTabs: View {
                 .tabItem { Label(TVTab.trash.title, systemImage: TVTab.trash.symbol) }
                 .tag(TVTab.trash)
         }
+        // Any button counts as someone being there. These handlers do not
+        // consume the press; the focus engine has already dealt with it.
+        .onMoveCommand { _ in lastInput = Date() }
+        .onPlayPauseCommand { lastInput = Date() }
+        .onExitCommand { lastInput = Date() }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard !carousel, !viewerOpen else { continue }
+                if Date().timeIntervalSince(lastInput) > Self.idleSeconds {
+                    carousel = true
+                }
+            }
+        }
+        .fullScreenCover(isPresented: $carousel) {
+            CarouselScreen(deck: CarouselDeck(store: store), client: client) {
+                carousel = false
+                lastInput = Date()
+            }
+        }
     }
 }
 
@@ -92,6 +123,7 @@ private struct PhotosTab: View {
     let months: [MonthSection]
     let dayCount: Int
     let onOpen: (ViewerRequest) -> Void
+    let onCarousel: () -> Void
 
     @Environment(TimelineStore.self) private var store
 
@@ -110,6 +142,7 @@ private struct PhotosTab: View {
     }
 
     private static let shortcuts = [
+        ShortcutRow.Shortcut(id: "carousel", title: "轮播", symbol: "play.rectangle.on.rectangle"),
         ShortcutRow.Shortcut(id: "favorites", title: "收藏", symbol: "heart"),
         ShortcutRow.Shortcut(id: "video", title: "视频", symbol: "video"),
         ShortcutRow.Shortcut(id: "live_photo", title: "实况", symbol: "livephoto"),
@@ -128,7 +161,9 @@ private struct PhotosTab: View {
                 dayCount: dayCount,
                 chips: AnyView(
                     ShortcutRow(shortcuts: Self.shortcuts) { shortcut in
-                        if shortcut.id == "favorites" {
+                        if shortcut.id == "carousel" {
+                            onCarousel()
+                        } else if shortcut.id == "favorites" {
                             route = .favorites
                         } else {
                             route = .media(token: shortcut.id, title: shortcut.title)

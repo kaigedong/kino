@@ -78,6 +78,7 @@ struct RootView: View {
                     client: client,
                     months: store.months,
                     dayCount: store.dayCount,
+                    viewerOpen: viewer != nil,
                     onOpen: { open($0) }
                 )
             }

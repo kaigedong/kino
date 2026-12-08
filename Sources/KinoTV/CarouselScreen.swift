@@ -1,0 +1,140 @@
+import SwiftUI
+
+/// Hands out one photograph at a time, spread across the whole library instead
+/// of the last week's worth.
+///
+/// The library is 1,500 days deep. Walking it in order would show a single
+/// afternoon for an hour, so the days are sampled evenly across the timeline and
+/// each visit prefers a landscape photograph — a slideshow of upright phone
+/// shots on a 16:9 screen is mostly black.
+@MainActor
+@Observable
+final class CarouselDeck {
+    private let store: TimelineStore
+    private var days: [DayGroup] = []
+    private var cursor = 0
+    private var photoCursor: [String: Int] = [:]
+
+    /// How many days the walk touches. Enough that consecutive slides look like
+    /// different years, few enough that one photograph never repeats on a pass.
+    private let samples = 48
+
+    init(store: TimelineStore) {
+        self.store = store
+        days = Self.sampleDays(store.months, samples: samples)
+    }
+
+    func next() async -> (photo: Photo, label: String)? {
+        guard !days.isEmpty else { return nil }
+        // A day of upright phone shots is a day of black pillars on a 16:9
+        // screen, so prose is skipped in favour of the next day that has one
+        // landscape frame. Only when several days in a row have none does the
+        // slideshow settle for an upright photograph.
+        var upright: (photo: Photo, label: String)?
+        for attempt in 0..<min(days.count, 6) {
+            let day = days[(cursor + attempt) % days.count]
+            let photos = await store.photos(for: day)
+            guard !photos.isEmpty else { continue }
+            let landscape = photos.filter { ($0.width ?? 0) > ($0.height ?? 0) }
+            if landscape.isEmpty {
+                if upright == nil { upright = (photos[0], day.title) }
+                continue
+            }
+            let at = (photoCursor[day.id] ?? 0) % landscape.count
+            photoCursor[day.id] = at + 1
+            cursor = (cursor + attempt + 1) % days.count
+            return (landscape[at], day.title)
+        }
+        cursor = (cursor + 1) % days.count
+        return upright
+    }
+
+    /// Newest first, taken every n-th day, so the first pass touches the present
+    /// and the oldest photograph alike.
+    private static func sampleDays(_ months: [MonthSection], samples: Int) -> [DayGroup] {
+        let flat = months.flatMap(\.days)
+        guard flat.count > samples else { return flat }
+        let step = max(1, flat.count / samples)
+        return stride(from: 0, to: flat.count, by: step).map { flat[$0] }
+    }
+}
+
+/// The slideshow: photographs the size of the room, one after another, until
+/// somebody picks the remote up.
+struct CarouselScreen: View {
+    let deck: CarouselDeck
+    let client: FnOSClient
+    let onExit: () -> Void
+
+    @State private var photo: Photo?
+    @State private var label = ""
+    @State private var shown = false
+    @State private var zoomed = false
+    @State private var advance: Task<Void, Never>?
+
+    private static let slideSeconds: UInt64 = 9
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            if let photo {
+                RemoteImage(path: photo.originalPath(client), client: client,
+                            contentMode: .fit, holdsPlaceholder: false)
+                    .ignoresSafeArea()
+                    // A slow push in. Static slides read as a slideshow; a
+                    // drifting frame reads as a photograph someone is holding.
+                    .scaleEffect(zoomed ? 1.05 : 1.0)
+                    .animation(.easeInOut(duration: 12), value: zoomed)
+                    .opacity(shown ? 1 : 0)
+                    .animation(.easeInOut(duration: 1.1), value: shown)
+
+                VStack {
+                    Spacer(minLength: 0)
+                    HStack(alignment: .bottom) {
+                        Text(label)
+                            .font(TVTheme.meta)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 18).padding(.vertical, 10)
+                            .background(.black.opacity(0.35), in: .capsule)
+                        Spacer(minLength: 0)
+                        Text("按任意键退出")
+                            .font(TVTheme.meta)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 56)
+                    .padding(.bottom, 44)
+                    .opacity(shown ? 1 : 0)
+                    .animation(.easeInOut(duration: 1.0), value: shown)
+                }
+                .allowsHitTesting(false)
+            } else {
+                ProgressView()
+            }
+        }
+        .focusable()
+        .onMoveCommand { _ in onExit() }
+        .onExitCommand { onExit() }
+        .onPlayPauseCommand { onExit() }
+        .onTapGesture { onExit() }
+        .task { await run() }
+        .onDisappear { advance?.cancel() }
+    }
+
+    private func run() async {
+        while !Task.isCancelled {
+            guard let next = await deck.next() else { return }
+            withAnimation(.easeInOut(duration: 0.6)) { shown = false }
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            photo = next.photo
+            label = next.label
+            zoomed = false
+            withAnimation(.easeInOut(duration: 0.9)) { shown = true }
+            // Restart the push after the frame is drawn, or the two animations
+            // fight and the picture jumps.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            zoomed = true
+            try? await Task.sleep(nanoseconds: Self.slideSeconds * 1_000_000_000 - 900_000_000)
+        }
+    }
+}
