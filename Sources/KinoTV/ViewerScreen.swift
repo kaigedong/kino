@@ -29,6 +29,13 @@ struct ViewerScreen: View {
     @FocusState private var photoFocused: Bool
     @FocusState private var barFocus: BarAction?
 
+    /// Deleting is behind a question. While it is up, everything that could
+    /// take focus or answer a direction press behind it is switched off.
+    @State private var confirmingDelete = false
+    /// A failed write. The photograph is still there, and the viewer says so
+    /// rather than closing as if the delete had worked.
+    @State private var notice: String?
+
     @State private var proxy: StreamProxy?
     @State private var player: AVPlayer?
     @State private var playingVideoPart = false
@@ -49,6 +56,11 @@ struct ViewerScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
+            // The photograph itself is the thing focus rests on — not the whole
+            // stack. Two reasons: a focusable container that also holds the
+            // question is what made moving between the question's two buttons a
+            // dead key, and a sibling is far easier to switch off while the
+            // question is up than an ancestor is.
             surface
                 .ignoresSafeArea()
                 .padding(28)
@@ -57,6 +69,9 @@ struct ViewerScreen: View {
                 // reads as the remote having stopped working.
                 .opacity(barOpen ? 0.55 : 1)
                 .animation(.easeOut(duration: 0.22), value: barOpen)
+                .focusable()
+                .focused($photoFocused)
+                .disabled(confirmingDelete)
 
             if let photo {
                 VStack {
@@ -87,11 +102,34 @@ struct ViewerScreen: View {
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
+
+            // A write that failed. Top centre, away from both the index hint and
+            // the bar, so it cannot be mistaken for either.
+            if let notice {
+                VStack {
+                    Text(notice)
+                        .font(TVTheme.meta)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20).padding(.vertical, 11)
+                        .background(.black.opacity(0.55), in: .capsule)
+                        .padding(.top, 44)
+                    Spacer(minLength: 0)
+                }
+                .transition(.opacity)
+            }
+
+            if confirmingDelete {
+                ConfirmLayer(question: Self.deleteQuestion,
+                             onConfirm: deleteConfirmed,
+                             onCancel: cancelDelete)
+                    .transition(.opacity)
+            }
         }
-        .focusable()
-        .focused($photoFocused)
+        .animation(.easeOut(duration: 0.16), value: confirmingDelete)
+        .animation(.easeOut(duration: 0.25), value: notice)
         .onMoveCommand { direction in
-            guard !barOpen else { return }
+            guard !barOpen, !confirmingDelete else { return }
             switch direction {
             case .left: step(-1)
             case .right: step(1)
@@ -100,9 +138,11 @@ struct ViewerScreen: View {
             }
         }
         .onExitCommand {
-            if barOpen { closeBar() } else { close() }
+            if confirmingDelete { cancelDelete() }
+            else if barOpen { closeBar() }
+            else { close() }
         }
-        .onPlayPauseCommand { primaryAction() }
+        .onPlayPauseCommand { if !confirmingDelete { primaryAction() } }
         .onAppear {
             photoFocused = true
             scheduleHintFade()
@@ -112,6 +152,13 @@ struct ViewerScreen: View {
             // can be inspected on a machine with no simulator GUI. Debug only.
             if ProcessInfo.processInfo.environment["KINO_BAR"] == "1" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { openBar() }
+            }
+            // The confirmation layer, for a screenshot of the question itself.
+            if ProcessInfo.processInfo.environment["KINO_CONFIRM"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                    openBar()
+                    askDelete()
+                }
             }
             #endif
         }
@@ -184,6 +231,9 @@ struct ViewerScreen: View {
         }
         .buttonStyle(.card)
         .focused($barFocus, equals: action)
+        // While the question is up nothing behind it may take focus, or the
+        // remote could move the highlight out of the layer that is asking.
+        .disabled(confirmingDelete)
         .accessibilityLabel(Text(label))
     }
 
@@ -231,17 +281,73 @@ struct ViewerScreen: View {
             if photo.isVideo { toggleVideo() } else { playMotionOnce() }
         case .favorite:
             Task {
-                try? await client.setFavorite([photo.id], on: !photo.isFavorite)
+                do {
+                    try await client.setFavorite([photo.id], on: !photo.isFavorite)
+                } catch {
+                    showNotice("收藏失败：\(Self.message(error))")
+                    return
+                }
                 await store.reload()
                 closeBar()
             }
         case .delete:
-            Task {
-                try? await client.moveToTrash([photo.id])
-                await store.reload()
-                close()
-            }
+            askDelete()
         }
+    }
+
+    // MARK: - Deleting
+
+    private static let deleteQuestion = ConfirmLayer.Question(
+        title: "删除这张照片？",
+        message: "会移到回收站，之后可以在那里恢复。",
+        confirmLabel: "删除",
+        symbol: "trash"
+    )
+
+    /// The question, asked with the photograph still on screen behind it.
+    private func askDelete() {
+        guard photo != nil else { return }
+        barFocus = nil
+        notice = nil
+        confirmingDelete = true
+    }
+
+    /// Back, cancel, or a press that missed the card: nothing has happened yet,
+    /// and the bar takes the focus back on the button that asked.
+    private func cancelDelete() {
+        guard confirmingDelete else { return }
+        confirmingDelete = false
+        DispatchQueue.main.async { barFocus = .delete }
+    }
+
+    private func deleteConfirmed() {
+        guard let photo else { return }
+        confirmingDelete = false
+        Task {
+            do {
+                try await client.moveToTrash([photo.id])
+            } catch {
+                // Closing here would say "deleted" while the photograph is
+                // still on the server, so the viewer stays and explains.
+                barFocus = .delete
+                showNotice("删除失败：\(Self.message(error))")
+                return
+            }
+            await store.reload()
+            close()
+        }
+    }
+
+    private func showNotice(_ text: String) {
+        notice = text
+        Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if notice == text { notice = nil }
+        }
+    }
+
+    private static func message(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
     private func close() {

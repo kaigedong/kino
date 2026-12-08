@@ -14,7 +14,13 @@ struct RootView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+            // Nothing behind the viewer may answer a press. While a photograph
+            // is open the timeline is covered, so a highlight that wandered
+            // there would be invisible focus: presses would open a different
+            // day's photograph underneath the one on screen, and the delete
+            // question would still be up when they did.
             content
+                .disabled(viewingIndex != nil)
 
             if let viewingIndex, !viewingDay.isEmpty, let client = store.client {
                 ViewerScreen(

@@ -17,6 +17,16 @@ struct ViewerOverlay: View {
 
     @State private var chrome = true
 
+    /// Deleting asks first. A photograph put in the trash can be brought back,
+    /// so the question is a guard against a slipped click rather than a
+    /// warning; the permanent delete asks because there is no way back.
+    @State private var pendingDelete: PendingDelete?
+
+    private enum PendingDelete: Identifiable {
+        case trash, forever
+        var id: Int { self == .trash ? 0 : 1 }
+    }
+
     /// A Live Photo's motion clip plays once when it comes into view and then
     /// gives way to the still. The proxy has to outlive the body, so both it and
     /// the player are held here rather than built inline.
@@ -92,12 +102,12 @@ struct ViewerOverlay: View {
                                     onFavorite(photo)
                                 }
                                 .help(photo.isFavorite ? "取消收藏" : "收藏")
-                                navButton("trash") { onTrash(photo) }
+                                navButton("trash") { pendingDelete = .trash }
                                     .help("移到回收站")
                             } else {
                                 navButton("arrow.uturn.backward") { onRestore(photo) }
                                     .help("恢复")
-                                navButton("trash.slash") { onDeleteForever(photo) }
+                                navButton("trash.slash") { pendingDelete = .forever }
                                     .help("彻底删除")
                             }
                             Divider().frame(height: 16).opacity(0.4)
@@ -120,6 +130,28 @@ struct ViewerOverlay: View {
         .transition(.opacity)
         .task(id: photo.id) { await playMotionIfLive() }
         .onDisappear { stopMotion() }
+        .confirmationDialog(
+            pendingDelete == .forever ? "彻底删除这张照片？" : "删除这张照片？",
+            isPresented: Binding(get: { pendingDelete != nil },
+                                 set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingDelete
+        ) { which in
+            if which == .forever {
+                Button("彻底删除", role: .destructive) {
+                    pendingDelete = nil
+                    onDeleteForever(photo)
+                }
+            } else {
+                Button("移到回收站", role: .destructive) {
+                    pendingDelete = nil
+                    onTrash(photo)
+                }
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: { which in
+            Text(which == .forever ? "不会进回收站，无法恢复。" : "会移到回收站，之后可以在那里恢复。")
+        }
     }
 
     /// The server exposes a Live Photo's motion at the same stream path a video
