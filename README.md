@@ -13,19 +13,24 @@ open build/Kino.app
 
 ## 登录
 
-用**和网页完全相同的方式**登录：点「在网页里登录」，App 内嵌 `WKWebView` 打开飞牛自己的登录页，你在里面登录，App 读取它落下的 `Trim-MC-token`。没有重写登录、没有独立账号体系，所以两步验证、密码策略变化都照常工作。
+用**和网页完全相同的方式**登录：点「在网页里登录」，App 内嵌 `WKWebView` 打开飞牛自己的登录页，你在里面登录，App 收集该主机名下的会话 cookie（当前版本是 `osrt` + `ost`，早期是 `Trim-MC-token`），整串存下来原样回传。没有重写登录、没有独立账号体系，所以两步验证、密码策略变化、cookie 改名都照常工作。
 
 自签证书由 App 针对**你输入的那一个主机**接受（`HostTrust` / `WKWebView` 的 challenge 处理），不放开到任何其他域名。
 
 ## 已验证
 
-`./tools/verify.sh <base> <cookie-name> <cookie-value>` 会把数据层单独编译出来，对着真实服务器跑一遍。四项全通过：
+`./tools/verify.sh <base> "<cookie-header>"` 会把数据层单独编译出来，对着真实服务器跑一遍。九项全通过：
 
 ```
-PASS  base 分享信息   — 可爱宝宝 · 238 照片 / 86 视频
-PASS  成长时间轴      — 94 天 · 年龄样本 2 岁 17 天, 2 岁 16 天, 2 岁 3 天
-PASS  某天照片列表    — 14 张 · 首张 3072×4096 jpeg
-PASS  缩略图下载并解码为图像 — 18819 字节 · 240×320
+PASS  user/info                — you · admin=true
+PASS  gallery/timeline         — 1522 天
+PASS  gallery/getList 某天     — 7 张 · 首张 3072×4096 photo
+PASS  缩略图 → 图像            — 13150 字节 · 240×320
+PASS  album/list               — 72 个 · 首个 Camera (1639 项)
+PASS  ai-person/list           — 55 人
+PASS  ai-smart-rec/categories  — 22 个场景
+PASS  explore/geos             — 19 个地点
+PASS  album_grant/list_to_me   — 1 个分享
 ```
 
 覆盖了：自签证书信任、`authx` 签名、信封解码、模型解码、缩略图下载与解码。
@@ -59,4 +64,4 @@ tools/
 
 ## 还没做
 
-回收站、搜索、上传、多选批量操作、分享链接管理。这些在飞牛网页端都有，接口也在 `README` 底部的清单里，是下一步。
+回收站、搜索、上传、多选批量操作、分享链接管理、收藏夹。视频播放的鉴权头用的是未公开键，还要真机验一次。详见 `PROGRESS.md`。

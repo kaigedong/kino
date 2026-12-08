@@ -9,9 +9,20 @@ struct ConnectView: View {
     @Environment(AppModel.self) private var model
 
     @State private var baseURL = "https://10.147.20.x:5667"
-    @State private var token = ""
+    @State private var cookie = ""
     @State private var showingLogin = false
     @State private var loginURL: URL?
+
+    #if DEBUG
+    /// Prefills the session for end-to-end runs against a real server:
+    ///     KINO_COOKIE="osrt=…; ost=…" open build/Kino.app
+    /// Debug builds only; nothing ships with this.
+    private var prefill: (String, String)? {
+        let env = ProcessInfo.processInfo.environment
+        guard let c = env["KINO_COOKIE"], !c.isEmpty else { return nil }
+        return (env["KINO_BASE"] ?? "https://10.147.20.x:5667", c)
+    }
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,8 +46,8 @@ struct ConnectView: View {
                     }
                     .controlSize(.large)
 
-                    if !token.isEmpty {
-                        Label("已取得登录令牌", systemImage: "checkmark.seal.fill")
+                    if !cookie.isEmpty {
+                        Label("已取得登录会话", systemImage: "checkmark.seal.fill")
                             .font(Theme.meta)
                             .foregroundStyle(.green)
                     }
@@ -44,7 +55,7 @@ struct ConnectView: View {
 
                 Divider().opacity(0.4)
 
-                field("登录令牌", text: $token, prompt: "登录后自动填入，也可以手动粘贴")
+                field("登录会话", text: $cookie, prompt: "登录后自动填入；也可粘贴 osrt=…; ost=…")
 
                 if let err = model.errorText {
                     Label(err, systemImage: "exclamationmark.triangle.fill")
@@ -55,14 +66,14 @@ struct ConnectView: View {
 
                 HStack(spacing: 12) {
                     Button {
-                        Task { await model.connect(baseText: baseURL, token: token) }
+                        Task { await model.connect(baseText: baseURL, cookie: cookie) }
                     } label: {
                         Text(model.isBusy ? "连接中…" : "连接")
                             .frame(minWidth: 92)
                     }
                     .buttonStyle(.glassProminent)
                     .controlSize(.large)
-                    .disabled(model.isBusy || token.isEmpty)
+                    .disabled(model.isBusy || cookie.isEmpty)
 
                     if !model.statusLine.isEmpty {
                         Text(model.statusLine).font(Theme.meta).foregroundStyle(.tertiary)
@@ -77,10 +88,19 @@ struct ConnectView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Backdrop())
+        .task {
+            #if DEBUG
+            if let (b, c) = prefill, cookie.isEmpty {
+                baseURL = b
+                cookie = c
+                await model.connect(baseText: b, cookie: c)
+            }
+            #endif
+        }
         .sheet(isPresented: $showingLogin) {
             if let loginURL {
                 LoginSheet(url: loginURL, host: URL(string: baseURL)?.host) { found in
-                    token = found
+                    cookie = found
                     showingLogin = false
                 } onCancel: {
                     showingLogin = false
@@ -142,14 +162,27 @@ struct LoginSheet: NSViewRepresentable {
             timer = t
         }
 
+        /// fnOS has renamed its session cookie more than once (`Trim-MC-token`,
+        /// now `osrt` + `ost`), so the whole set the login page leaves behind for
+        /// this host is taken, not one named field. Anything the server adds
+        /// later keeps working without a code change.
+        private static let sessionCookies: Set<String> = ["osrt", "ost", "Trim-MC-token", "Trim-Token"]
+
         private func check() {
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
                 guard let self else { return }
-                if let hit = cookies.first(where: { $0.name == "Trim-MC-token" && !$0.value.isEmpty }) {
-                    self.timer?.invalidate()
-                    let value = hit.value
-                    DispatchQueue.main.async { self.parent.onToken(value) }
+                let host = self.parent.host
+                let mine = cookies.filter { c in
+                    guard !c.value.isEmpty else { return false }
+                    let domain = c.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    return domain == host
                 }
+                let session = mine.filter { Self.sessionCookies.contains($0.name) }
+                let chosen = session.isEmpty ? mine : session
+                guard !chosen.isEmpty else { return }
+                let header = chosen.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                self.timer?.invalidate()
+                DispatchQueue.main.async { self.parent.onToken(header) }
             }
         }
 

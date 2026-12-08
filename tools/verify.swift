@@ -1,68 +1,92 @@
 import Foundation
 import AppKit
 
-// Verifies the shipped data layer against a real fnOS server. Run with
-// tools/verify.sh <base> <cookieName> <cookieValue>.
+// Verifies the shipped data layer against a real fnOS server.
+//
+//   tools/verify.sh <base-url> <cookie-header>
 //
 // It exercises the same code the app uses: host trust for the self-signed
-// certificate, the authx signer, envelope decoding, model decoding, and a
-// thumbnail download that has to produce a real image.
+// certificate, the authx signer, envelope decoding, every model, and a
+// thumbnail that has to decode into a real image.
 
 let args = CommandLine.arguments
-guard args.count == 4 else {
-    print("usage: verify <base-url> <cookie-name> <cookie-value>")
+guard args.count == 3 else {
+    print("usage: verify <base-url> <cookie-header>")
     exit(2)
 }
 let base = URL(string: args[1])!
-let client = FnOSClient(base: base, token: args[3], cookieName: args[2])
+let client = FnOSClient(base: base, cookie: args[2])
 
 func step(_ name: String, _ body: () async throws -> String) async {
-    do {
-        let note = try await body()
-        print("  PASS  \(name)  — \(note)")
-    } catch {
-        print("  FAIL  \(name)  — \(error)")
-    }
+    do { print("  PASS  \(name)  — \(try await body())") }
+    catch { print("  FAIL  \(name)  — \(error)") }
 }
 
 let sem = DispatchSemaphore(value: 0)
 Task {
-    let SID = "579144fcb339482792"
-
-    await step("base 分享信息") {
-        struct Base: Decodable { let name: String?; let albumId: Int?; let photoCount: Int?; let videoCount: Int? }
-        let b: Base = try await client.get("/s/\(SID)/busapi/base")
-        return "\(b.name ?? "?") · \(b.photoCount ?? 0) 照片 / \(b.videoCount ?? 0) 视频"
+    await step("user/info") {
+        let me: AccountInfo = try await client.userInfo()
+        return "\(me.name ?? "?") · admin=\(me.isAdmin ?? false)"
     }
 
-    await step("成长时间轴") {
-        let p: TimelinePage = try await client.get("/s/\(SID)/busapi/p/api/v1/album/baby/timeline", [("albumId", "21")])
-        let days = p.list ?? []
-        let ages = days.compactMap(\.ageLabel).prefix(3).joined(separator: ", ")
-        return "\(days.count) 天 · 年龄样本 \(ages)"
+    await step("gallery/timeline") {
+        let p: TimelinePage = try await client.galleryTimeline()
+        return "\(p.list?.count ?? 0) 天"
     }
 
-    var firstPhoto: Photo?
-    await step("某天照片列表") {
-        let p: GalleryPage = try await client.get("/s/\(SID)/busapi/p/api/v1/album/baby/getList", [
-            ("startTime", "2026:12:06 00:00:00"), ("endTime", "2026:12:06 23:59:59"),
-            ("albumId", "21"),
-        ])
-        let list = p.list ?? []
-        firstPhoto = list.first
-        guard let f = list.first else { throw FnOSError.server(code: -1, msg: "没有照片") }
-        return "\(list.count) 张 · 首张 \(f.width ?? 0)×\(f.height ?? 0) \(f.fileType ?? "")"
+    var first: Photo?
+    var newest: TimelineDay?
+    await step("gallery/getList 某天") {
+        let p: TimelinePage = try await client.galleryTimeline()
+        guard let day = p.list?.first, let date = day.date else {
+            throw FnOSError.server(code: -1, msg: "时间轴为空")
+        }
+        newest = day
+        let page = try await client.gallery(
+            from: FnOSDate.startOfDay(date), to: FnOSDate.endOfDay(date))
+        let list = page.list ?? []
+        first = list.first
+        return "\(list.count) 张 · count=\(page.count ?? -1) · 首张 \(first?.width ?? 0)×\(first?.height ?? 0) \(first?.category ?? "")"
     }
 
-    await step("缩略图下载并解码为图像") {
-        guard let p = firstPhoto, let path = client.thumbPath(p, .s) else {
-            throw FnOSError.server(code: -1, msg: "没有可用的缩略图路径")
+    await step("缩略图 → 图像") {
+        guard let p = first, let path = p.thumbPath(.s, client) else {
+            throw FnOSError.server(code: -1, msg: "没有缩略图路径")
         }
         let data = try await client.imageData(path)
         guard let img = NSImage(data: data), img.size.width > 0 else {
             throw FnOSError.decoding("不是有效图像")
         }
-        return "\(data.count) 字节 · \(Int(img.size.width))×\(Int(img.size.height))"
+        return "\(data.count) 字节 · \(Int(img.size.width))×\(Int(img.size.height)) · 服务端直给路径=\(p.additional?.thumbnail?.sUrl != nil)"
+    }
+
+    await step("album/list") {
+        let p: AlbumListPage = try await client.albums()
+        let a = p.list ?? []
+        return "\(a.count) 个 · 首个 \(a.first?.name ?? "?") (\(a.first?.count ?? 0) 项)"
+    }
+
+    await step("ai-person/list") {
+        let p: PersonPage = try await client.people()
+        let a = p.list ?? []
+        return "\(a.count) 人 · 首个 \(a.first?.displayName ?? "?") (\(a.first?.count ?? 0) 张)"
+    }
+
+    await step("ai-smart-rec/categories") {
+        let p: SmartCategoryPage = try await client.smartCategories("scene")
+        let a = p.list ?? []
+        return "\(a.count) 个场景 · 首个 \(a.first?.displayName ?? "?") (\(a.first?.count ?? 0) 张)"
+    }
+
+    await step("explore/geos") {
+        let p: PlacePage = try await client.places()
+        let a = p.list ?? []
+        return "\(a.count) 个地点 · 首个 \(a.first?.displayName ?? "?") (\(a.first?.count ?? 0) 张)"
+    }
+
+    await step("album_grant/list_to_me") {
+        let p: AlbumListPage = try await client.grants()
+        return "\(p.list?.count ?? 0) 个分享"
     }
 
     sem.signal()

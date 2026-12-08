@@ -19,15 +19,22 @@ struct JustifiedLayout: Layout {
         var i = 0
         var y: CGFloat = 0
         while i < aspects.count {
+            // Add photos until the row is no taller than the target. The
+            // condition runs the other way round from the obvious one: adding a
+            // photo *lowers* the row height, so the loop must keep going while
+            // the row is still too tall. Breaking at that point produced one
+            // photo per row — a 0.75-aspect shot alone is 1280pt tall at this
+            // width, and every row then held a single narrow column.
             var sum: CGFloat = 0
             var j = i
             while j < aspects.count {
                 let candidate = sum + aspects[j]
                 let n = CGFloat(j - i + 1)
                 let h = (width - spacing * (n - 1)) / candidate
-                if h <= target { sum = candidate; j += 1 } else { break }
+                sum = candidate
+                j += 1
+                if h <= target { break }
             }
-            if j == i { j = i + 1; sum = aspects[i] }
             let n = CGFloat(j - i)
             let h = min((width - spacing * (n - 1)) / max(sum, 0.01), target * 1.6)
             out.append(Row(range: i..<j, height: h, y: y))
@@ -91,7 +98,7 @@ struct PhotoCell: View {
     var body: some View {
         Button(action: onOpen) {
             ZStack(alignment: .bottomLeading) {
-                Thumbnail(path: client.thumbPath(photo, .m), client: client)
+                Thumbnail(path: photo.thumbPath(.m, client), client: client)
 
                 if photo.isVideo {
                     Image(systemName: "play.fill")
@@ -184,6 +191,7 @@ struct DaySection: View {
                 .padding(.vertical, 6)
         } else {
             JustifiedLayout { row }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -196,15 +204,10 @@ struct DaySection: View {
 
     private func load() async {
         guard !loaded else { return }
-        let path = "/p/api/v1/gallery/getList"
         guard let date = day.date else { loaded = true; return }
         do {
-            let page: GalleryPage = try await client.get(path, [
-                ("startTime", FnOSDate.startOfDay(date)),
-                ("endTime", FnOSDate.endOfDay(date)),
-                ("sort_by", "date_time"), ("sort_direction", "desc"),
-                ("offset", "0"), ("limit", "600"), ("lan", "zh-CN"),
-            ])
+            let page = try await client.gallery(
+                from: FnOSDate.startOfDay(date), to: FnOSDate.endOfDay(date))
             photos = page.list ?? []
         } catch {
             photos = []

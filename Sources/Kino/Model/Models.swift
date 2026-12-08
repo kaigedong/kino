@@ -8,12 +8,34 @@ struct Envelope<T: Decodable>: Decodable {
     let data: T?
 }
 
+// MARK: - Thumbnails
+//
+// The server hands back ready-made stream URLs per photo. Using them instead of
+// composing paths by hand is what keeps the account and share modes working
+// without a second code path: a share mounts the whole photo app under
+// `/s/<id>/busapi/p`, so a path built here would be wrong in one of the two.
+
+struct ThumbSet: Decodable, Hashable {
+    let mUrl: String?
+    let sUrl: String?
+    let xsUrl: String?
+    let xxsUrl: String?
+    let videoUrl: String?
+    let originalUrl: String?
+}
+
+struct PhotoAdditional: Decodable, Hashable {
+    let thumbnail: ThumbSet?
+    let tags: [String]?
+}
+
 // MARK: - Photo
 
 struct Photo: Decodable, Identifiable, Hashable {
     let id: Int
     let photoUUID: String?
     let dateTime: String?
+    let photoDateTime: String?
     let fileType: String?
     let category: String?
     let fileName: String?
@@ -24,6 +46,11 @@ struct Photo: Decodable, Identifiable, Hashable {
     let isRaw: Bool?
     let isCanPreview: Int?
     let ownerName: String?
+    let isCollect: Int?
+    let geo: String?
+    let mediaDuration: Int?
+    let rotation: Int?
+    let additional: PhotoAdditional?
 
     var isVideo: Bool {
         if category?.lowercased() == "video" { return true }
@@ -31,15 +58,27 @@ struct Photo: Decodable, Identifiable, Hashable {
         return ["mp4", "mov", "m4v", "mkv", "avi", "webm"].contains(ext)
     }
 
+    var isFavorite: Bool { isCollect == 1 }
+
     /// Width over height, guarded: the layout needs a number, never a crash.
     var aspect: CGFloat {
-        guard let w = width, let h = height, w > 0, h > 0 else { return 1 }
-        return CGFloat(w) / CGFloat(h)
+        let w = width ?? 0, h = height ?? 0
+        guard w > 0, h > 0 else { return 1 }
+        // A portrait shot with rotation metadata is displayed the other way up,
+        // and the grid has to agree with what the viewer shows.
+        let rotated = (rotation ?? 0) % 180 != 0
+        return rotated ? CGFloat(h) / CGFloat(w) : CGFloat(w) / CGFloat(h)
     }
 
-    /// `yyyy:MM:dd HH:mm:ss` — the same colon-separated format the query
+    /// `yyyy:MM:dd HH:mm:ss`. The same colon-separated format the query
     /// parameters use, which is why the default date decoder does not apply.
-    var capturedAt: Date? { FnOSDate.parse(dateTime) }
+    var capturedAt: Date? { FnOSDate.parse(photoDateTime ?? dateTime) }
+
+    var durationLabel: String? {
+        guard let s = mediaDuration, s > 0 else { return nil }
+        let total = s % 3600
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
 }
 
 // MARK: - Timeline
@@ -48,10 +87,11 @@ struct TimelineDay: Decodable, Identifiable, Hashable {
     let year: Int
     let month: Int
     let day: Int
+    let itemCount: Int?
+    // Present only on a growth album's timeline.
     let babyYear: Int?
     let babyMonth: Int?
     let babyDay: Int?
-    let itemCount: Int?
 
     var id: String { "\(year)-\(month)-\(day)" }
 
@@ -59,14 +99,12 @@ struct TimelineDay: Decodable, Identifiable, Hashable {
         Calendar.current.date(from: DateComponents(year: year, month: month, day: day))
     }
 
-    /// The age label the album is organised around, when the server supplies
-    /// one. Falls back to nil for ordinary albums.
+    /// The age label a growth album is organised around. Years, months and days
+    /// all matter: the difference between "2 岁" and "2 岁 17 天" is the whole
+    /// point, and the web app prints "2岁19天" for exactly this reason.
     var ageLabel: String? {
         guard let y = babyYear else { return nil }
         let m = babyMonth ?? 0, d = babyDay ?? 0
-        // Years, months and days all matter: the difference between "2 岁" and
-        // "2 岁 17 天" is the whole point of a growth album, and the web app
-        // prints "2岁19天" and "1岁11个月28天" for exactly this reason.
         var parts: [String] = []
         if y > 0 { parts.append("\(y) 岁") }
         if m > 0 { parts.append("\(m) 个月") }
@@ -77,7 +115,15 @@ struct TimelineDay: Decodable, Identifiable, Hashable {
 
 struct TimelinePage: Decodable {
     let list: [TimelineDay]?
-    init(from decoder: Decoder) throws { list = try ListPayload.decode(TimelineDay.self, from: decoder) }
+    let nasDate: String?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let w = try? c.decode(Wrapper.self)
+        list = w?.list ?? (try? c.decode([TimelineDay].self))
+        nasDate = w?.nasDate
+    }
+    private struct Wrapper: Decodable { let list: [TimelineDay]?; let nasDate: String? }
 }
 
 // MARK: - Album
@@ -88,6 +134,7 @@ struct Album: Decodable, Identifiable, Hashable {
     let photoCount: Int?
     let videoCount: Int?
     let posterUrl: String?
+    let posterImgUrl: String?
     let startDateTime: String?
     let endDateTime: String?
     let ownerName: String?
@@ -95,6 +142,7 @@ struct Album: Decodable, Identifiable, Hashable {
     let shared: Int?
     let birthday: String?
     let displayType: Int?
+    let grantPermission: String?
 
     var id: Int { albumId }
     var name: String { albumName ?? "未命名相册" }
@@ -108,73 +156,163 @@ struct AlbumListPage: Decodable {
 }
 
 struct AlbumItemPage: Decodable {
+    let albumId: Int?
+    let albumName: String?
     let photoCount: Int?
     let videoCount: Int?
     let posterUrl: String?
-    let albumName: String?
     let birthday: String?
     let ownerName: String?
+    let category: Int?
+    let startDateTime: String?
+    let endDateTime: String?
 }
 
 // MARK: - Gallery
 
 struct GalleryPage: Decodable {
     let list: [Photo]?
-    init(from decoder: Decoder) throws { list = try ListPayload.decode(Photo.self, from: decoder) }
+    let count: Int?
+    let hasNext: Bool?
+
+    init(from decoder: Decoder) throws {
+        let w = try? Pages.Wrapper<Photo>(from: decoder)
+        list = w?.list
+        count = w?.count
+        hasNext = w?.hasNext
+    }
+}
+
+private enum Pages {
+    struct Wrapper<T: Decodable>: Decodable {
+        let list: [T]?
+        let count: Int?
+        let hasNext: Bool?
+    }
 }
 
 // MARK: - People
+//
+// A person carries a `faceId`, not a photo. The cover is the face stream, which
+// is why the naive "coverUrl" field does not exist here.
 
 struct Person: Decodable, Identifiable, Hashable {
     let id: Int
     let name: String?
-    let photoCount: Int?
-    let coverUrl: String?
-    let faceCount: Int?
+    let faceId: Int?
+    let itemCount: Int?
+    let birthday: String?
+    let isHide: Bool?
+    let updatedAt: Int?
 
     var displayName: String { (name?.isEmpty == false) ? name! : "未命名" }
+    var count: Int { itemCount ?? 0 }
+    var coverPath: String? {
+        guard let faceId else { return nil }
+        return "/p/api/v1/stream/face/\(faceId)"
+    }
 }
 
 struct PersonPage: Decodable {
     let list: [Person]?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(Person.self, from: decoder) }
 }
 
-// MARK: - Smart categories / tags / places
+// MARK: - Smart categories
+//
+// `{ name, itemCount, poster: { photoId, uuid } }` — the cover is a composite of
+// the two poster fields, and there is no id at all, so the name is the identity.
 
 struct SmartCategory: Decodable, Identifiable, Hashable {
-    let id: Int?
     let name: String?
-    let count: Int?
-    let coverUrl: String?
-    let category: String?
+    let itemCount: Int?
+    let poster: Poster?
 
-    var identity: String { "\(id ?? 0)-\(name ?? "")" }
+    struct Poster: Decodable, Hashable {
+        let photoId: Int?
+        let uuid: String?
+    }
+
+    var id: String { name ?? "?" }
+    var displayName: String { name ?? "未命名" }
+    var count: Int { itemCount ?? 0 }
+    var coverPath: String? {
+        guard let photoId = poster?.photoId, let uuid = poster?.uuid else { return nil }
+        return "/p/api/v1/stream/p/t/\(photoId)/s/\(uuid)"
+    }
 }
 
 struct SmartCategoryPage: Decodable {
     let list: [SmartCategory]?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(SmartCategory.self, from: decoder) }
 }
+
+// MARK: - Tags and places
 
 struct Tag: Decodable, Identifiable, Hashable {
     let id: Int?
     let name: String?
-    let count: Int?
-
+    let itemCount: Int?
     var identity: String { "\(id ?? 0)-\(name ?? "")" }
+    var count: Int { itemCount ?? 0 }
 }
 
-struct TagPage: Decodable { let list: [Tag]? }
+struct TagPage: Decodable {
+    let list: [Tag]?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(Tag.self, from: decoder) }
+}
 
+/// A place is a country and a city, plus the count it holds — not a named
+/// collection with an id.
 struct Place: Decodable, Identifiable, Hashable {
+    let country: String?
+    let city: String?
+    let itemCount: Int?
+    let posterUrl: String?
+
+    var id: String { "\(country ?? "")-\(city ?? "")" }
+    var displayName: String {
+        [country, city].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    var count: Int { itemCount ?? 0 }
+}
+
+struct PlacePage: Decodable {
+    let list: [Place]?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(Place.self, from: decoder) }
+}
+
+// MARK: - Shares and account
+
+struct ShareLink: Decodable, Identifiable, Hashable {
+    let id: Int
+    let name: String?
+    let albumId: Int?
+    let url: String?
+    let photoCount: Int?
+    let videoCount: Int?
+    let validTo: Int?
+    let coverId: Int?
+    let coverUUID: String?
+
+    var count: Int { (photoCount ?? 0) + (videoCount ?? 0) }
+    var coverPath: String? {
+        guard let coverId, let coverUUID else { return nil }
+        return "/p/api/v1/stream/p/t/\(coverId)/s/\(coverUUID)"
+    }
+}
+
+struct ShareLinkPage: Decodable {
+    let list: [ShareLink]?
+    init(from decoder: Decoder) throws { list = try ListPayload.decode(ShareLink.self, from: decoder) }
+}
+
+struct AccountInfo: Decodable {
     let id: Int?
     let name: String?
-    let count: Int?
-    let coverUrl: String?
-
-    var identity: String { "\(id ?? 0)-\(name ?? "")" }
+    let isAdmin: Bool?
+    let nasUid: Int?
 }
-
-struct PlacePage: Decodable { let list: [Place]? }
 
 // MARK: - Dates
 
@@ -199,18 +337,13 @@ enum FnOSDate {
     }
 
     static func dayString(_ d: Date) -> String { dayFmt.string(from: d) }
-
     static func startOfDay(_ d: Date) -> String { dayFmt.string(from: d) + " 00:00:00" }
     static func endOfDay(_ d: Date) -> String { dayFmt.string(from: d) + " 23:59:59" }
 }
 
-
-/// Endpoints here are not consistent about whether a list arrives wrapped as
-/// `{ list: […], total: n }` or as a bare array. Decoding only the wrapped form
-/// silently yields nothing for the other, which shows up as an empty screen
-/// rather than an error — so both are tried, and the wrapper is decoded as a
-/// struct (not as `[String: [T]]`, which fails the moment the object carries a
-/// scalar key like `total`).
+/// Endpoints here are inconsistent about whether a list arrives wrapped or as a
+/// bare array. The wrapped form has to be decoded as a struct: `[String: [T]]`
+/// fails the moment the object carries a scalar key like `count`.
 enum ListPayload {
     private struct Wrapper<T: Decodable>: Decodable { let list: [T]? }
 
@@ -218,5 +351,34 @@ enum ListPayload {
         if let wrapped = try? Wrapper<T>(from: decoder) { return wrapped.list }
         let c = try decoder.singleValueContainer()
         return try? c.decode([T].self)
+    }
+}
+
+
+extension Photo {
+    /// The server ships ready-made stream URLs per photo. They already carry the
+    /// right mount point for whichever mode this client is in, so they are
+    /// preferred over anything composed here.
+    func thumbPath(_ size: FnOSClient.ThumbSize, _ client: FnOSClient) -> String? {
+        if let t = additional?.thumbnail {
+            let shipped: String? = switch size {
+            case .m: t.mUrl
+            case .s: t.sUrl
+            case .xs: t.xsUrl ?? t.xxsUrl
+            case .o: t.originalUrl
+            }
+            if let shipped, !shipped.isEmpty { return shipped }
+        }
+        return client.thumbPath(self, size)
+    }
+
+    func originalPath(_ client: FnOSClient) -> String {
+        if let u = additional?.thumbnail?.originalUrl, !u.isEmpty { return u }
+        return client.originalPath(self)
+    }
+
+    func videoPath(_ client: FnOSClient) -> String {
+        if let u = additional?.thumbnail?.videoUrl, !u.isEmpty { return u }
+        return client.originalPath(self)
     }
 }

@@ -42,6 +42,18 @@ final class AppModel {
     var phase: Phase = .connect
     var section: LibrarySection = .photos
 
+    #if DEBUG
+    /// Lets a verification run open a specific section without clicking:
+    ///     KINO_SECTION=people ./build/Kino.app/Contents/MacOS/Kino
+    /// Debug builds only.
+    init() {
+        if let raw = ProcessInfo.processInfo.environment["KINO_SECTION"],
+           let s = LibrarySection(rawValue: raw) {
+            section = s
+        }
+    }
+    #endif
+
     var client: FnOSClient?
     var serverLabel: String = ""
     var accountName: String = ""
@@ -66,31 +78,42 @@ final class AppModel {
 
     // MARK: - Connect
 
-    func connect(baseText: String, token: String) async {
+    func connect(baseText: String, cookie: String) async {
         errorText = nil
         guard let url = URL(string: baseText.trimmingCharacters(in: .whitespacesAndNewlines)),
               url.scheme != nil, url.host != nil else {
             errorText = "地址要形如 https://192.168.x.x:5667"
             return
         }
-        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { errorText = "还没有拿到登录令牌"; return }
+        let trimmed = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { errorText = "还没有拿到登录会话"; return }
 
         isBusy = true
-        defer { isBusy = false }
+        let candidate = FnOSClient(base: url, cookie: trimmed)
 
-        let candidate = FnOSClient(base: url, token: trimmed)
         do {
-            statusLine = try await candidate.probe()
+            let me: AccountInfo = try await candidate.userInfo()
+            accountName = me.name ?? ""
+            statusLine = "已连接"
             client = candidate
             serverLabel = url.host ?? baseText
             phase = .ready
-            await load(.photos)
         } catch {
             // A signer failure and an identity failure read very differently to
             // the person, so the raw message is shown rather than a generic one.
             errorText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+            isBusy = false
+            return
         }
+
+        // Cleared before the first load: `load` guards on `isBusy`, so calling it
+        // while the connect is still in flight does nothing and the library
+        // renders empty even though the connection worked.
+        isBusy = false
+        // The sidebar selection is loaded, not always the timeline: a debug run
+        // may have started on another section, and the selection is what the
+        // person is looking at.
+        await load(section)
     }
 
     func disconnect() {
@@ -130,9 +153,7 @@ final class AppModel {
                 let page: PlacePage = try await client.places()
                 places = page.list ?? []
             case .shared:
-                // Reuses the album list shape; the server returns what other
-                // people granted to this account.
-                let page: AlbumListPage = try await client.albums()
+                let page: AlbumListPage = try await client.grants()
                 albums = page.list ?? []
             }
         } catch {

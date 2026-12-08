@@ -98,6 +98,7 @@ struct AlbumDaySection: View {
                                 .photoAspect(photo.aspect)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding(.horizontal, Theme.gutter)
@@ -108,12 +109,8 @@ struct AlbumDaySection: View {
     private func load() async {
         guard !loaded, let date = day.date else { loaded = true; return }
         do {
-            let page: GalleryPage = try await client.get("/p/api/v1/album/baby/getList", [
-                ("startTime", FnOSDate.startOfDay(date)),
-                ("endTime", FnOSDate.endOfDay(date)),
-                ("albumId", "\(albumId)"),
-                ("offset", "0"), ("limit", "600"),
-            ])
+            let page = try await client.albumDay(
+                albumId: albumId, from: FnOSDate.startOfDay(date), to: FnOSDate.endOfDay(date))
             photos = page.list ?? []
         } catch {
             photos = []
@@ -148,12 +145,11 @@ struct VideoSheet: View {
     }
 
     private var player: AVPlayer? {
-        guard let url = client.url(client.originalPath(photo)) else { return nil }
+        guard let url = client.url(photo.videoPath(client)) else { return nil }
         let asset = AVURLAsset(url: url, options: [
             "AVURLAssetHTTPHeaderFieldsKey": [
-                "Cookie": "\(client.cookieName)=\(client.token)",
-                "AccessToken": client.token,
-                "authx": Signer.authx(path: client.originalPath(photo)),
+                "Cookie": client.cookie,
+                "authx": Signer.authx(path: photo.videoPath(client)),
             ],
         ])
         return AVPlayer(playerItem: AVPlayerItem(asset: asset))

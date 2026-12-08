@@ -139,8 +139,8 @@ struct RootView: View {
         case .scenes:
             CollectionView(
                 items: model.scenes.map {
-                    CollectionItem(id: $0.identity, name: $0.name ?? "未命名",
-                                   count: $0.count, coverPath: $0.coverUrl, client: model.client)
+                    CollectionItem(id: $0.id, name: $0.displayName,
+                                   count: $0.count, coverPath: $0.coverPath, client: model.client)
                 },
                 symbol: "sparkles",
                 emptyTitle: "还没有智能分类",
@@ -159,8 +159,8 @@ struct RootView: View {
         case .places:
             CollectionView(
                 items: model.places.map {
-                    CollectionItem(id: $0.identity, name: $0.name ?? "未知地点",
-                                   count: $0.count, coverPath: $0.coverUrl, client: model.client)
+                    CollectionItem(id: $0.id, name: $0.displayName,
+                                   count: $0.count, coverPath: $0.posterUrl, client: model.client)
                 },
                 symbol: "mappin.and.ellipse",
                 emptyTitle: "还没有地点",

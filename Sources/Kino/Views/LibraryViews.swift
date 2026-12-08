@@ -4,7 +4,7 @@ import SwiftUI
 struct AlbumsView: View {
     @Environment(AppModel.self) private var model
 
-    private let columns = [GridItem(.adaptive(minimum: 176, maximum: 260), spacing: 16)]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 16), count: 5)
 
     var body: some View {
         Group {
@@ -36,24 +36,32 @@ struct AlbumCard: View {
     @State private var hovering = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: Theme.rCard, style: .continuous)
-                    .fill(.quaternary.opacity(0.4))
-                if let path = album.posterUrl, let client {
-                    Thumbnail(path: path, client: client)
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.rCard, style: .continuous))
+        VStack(alignment: .leading, spacing: 7) {
+            // The poster is given an explicit square frame and clipped. Letting
+            // a resizable image size itself instead lets the artwork decide the
+            // cell size, and the captions then collide across columns.
+            // A greedy child (the placeholder Rectangle inside Thumbnail) wins
+            // any fight over size, so the square is defined first and the image
+            // is laid into it, then clipped. Sizing it the other way round let
+            // the artwork decide the cell size and posters bled across columns.
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { Thumbnail(path: album.posterUrl, client: client) }
+                .clipShape(RoundedRectangle(cornerRadius: Theme.rCard, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Theme.rCard, style: .continuous)
+                        .strokeBorder(.white.opacity(hovering ? 0.45 : 0.08),
+                                      lineWidth: hovering ? 1.5 : 1)
                 }
-            }
-            .aspectRatio(1, contentMode: .fit)
-            .overlay {
-                RoundedRectangle(cornerRadius: Theme.rCard, style: .continuous)
-                    .strokeBorder(.white.opacity(hovering ? 0.45 : 0.08), lineWidth: hovering ? 1.5 : 1)
-            }
+                .shadow(color: .black.opacity(hovering ? 0.28 : 0), radius: hovering ? 10 : 0, y: 4)
 
-            Text(album.name).font(Theme.body.weight(.medium)).lineLimit(1)
+            Text(album.name)
+                .font(Theme.body.weight(.medium))
+                .lineLimit(1)
             Text("\(album.count) 项" + (album.ownerName.map { " · \($0)" } ?? ""))
-                .font(Theme.meta).foregroundStyle(.tertiary)
+                .font(Theme.meta)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
         }
         .scaleEffect(hovering ? 1.012 : 1)
         .animation(Theme.spring, value: hovering)
@@ -64,7 +72,7 @@ struct AlbumCard: View {
 /// 人物
 struct PeopleView: View {
     @Environment(AppModel.self) private var model
-    private let columns = [GridItem(.adaptive(minimum: 128, maximum: 190), spacing: 18)]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 18), count: 7)
 
     var body: some View {
         Group {
@@ -76,20 +84,21 @@ struct PeopleView: View {
                     LazyVGrid(columns: columns, spacing: 22) {
                         ForEach(model.people) { person in
                             VStack(spacing: 8) {
-                                ZStack {
-                                    Circle().fill(.quaternary.opacity(0.4))
-                                    if let path = person.coverUrl, let client = model.client {
-                                        Thumbnail(path: path, client: client)
-                                            .clipShape(.circle)
-                                    } else {
-                                        Image(systemName: "person.fill")
-                                            .font(.system(size: 30))
-                                            .foregroundStyle(.tertiary)
+                                Color.clear
+                                    .aspectRatio(1, contentMode: .fit)
+                                    .overlay {
+                                        if let path = person.coverPath, let client = model.client {
+                                            Thumbnail(path: path, client: client)
+                                        } else {
+                                            Image(systemName: "person.fill")
+                                                .font(.system(size: 30))
+                                                .foregroundStyle(.tertiary)
+                                        }
                                     }
-                                }
-                                .aspectRatio(1, contentMode: .fit)
+                                    .background(.quaternary.opacity(0.4), in: .circle)
+                                    .clipShape(.circle)
                                 Text(person.displayName).font(Theme.body)
-                                Text("\((person.photoCount ?? person.faceCount ?? 0)) 张")
+                                Text("\(person.count) 张")
                                     .font(Theme.micro).foregroundStyle(.tertiary)
                             }
                         }

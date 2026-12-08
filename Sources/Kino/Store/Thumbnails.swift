@@ -52,6 +52,7 @@ struct Thumbnail: View {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
+                    .clipped()
                     .transition(.opacity)
             } else if failed {
                 Image(systemName: "photo")

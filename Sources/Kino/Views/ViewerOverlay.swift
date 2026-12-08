@@ -18,7 +18,7 @@ struct ViewerOverlay: View {
             Color.black.ignoresSafeArea()
                 .onTapGesture { withAnimation(Theme.spring) { chrome.toggle() } }
 
-            Thumbnail(path: client.originalPath(photo), client: client, contentMode: .fit)
+            Thumbnail(path: photo.originalPath(client), client: client, contentMode: .fit)
                 .ignoresSafeArea()
                 .padding(40)
 

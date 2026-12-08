@@ -18,19 +18,16 @@ enum FnOSError: LocalizedError {
     }
 }
 
-/// Talks to one fnOS server. Identity is whatever the web app produced: a
-/// session cookie plus, when present, the same token as an `AccessToken`
-/// header. Request signing reproduces the web app's `authx`.
+/// Talks to one fnOS server. Identity is the session cookie the web app itself
+/// produced, sent verbatim; request signing reproduces the web app's `authx`.
 struct FnOSClient {
 
     let base: URL
-    /// The session value the server issued. Also sent as `AccessToken`, the
-    /// header the server's CORS policy advertises; sending both costs nothing
-    /// and removes a guess about which one it reads.
-    let token: String
-    /// Cookie name the value belongs to: `Trim-MC-token` for an account
-    /// session, the share id for a public share.
-    var cookieName: String = "Trim-MC-token"
+    /// The whole Cookie header the web app's own session produces. fnOS has
+    /// moved this twice (`Trim-MC-token`, now `osrt` + `ost`), so the app stores
+    /// whatever the login page actually left behind rather than a named field
+    /// that will be renamed again.
+    let cookie: String
     /// Prefix the stream endpoints hang off. An account session uses `/p`; a
     /// public share mounts the whole photo app under `/s/<id>/busapi/p`, so the
     /// same photo needs a different path. Hardcoding `/p` here 401s on a share.
@@ -41,10 +38,9 @@ struct FnOSClient {
     /// person typed and nothing else.
     private let session: URLSession
 
-    init(base: URL, token: String, cookieName: String = "Trim-MC-token", streamBase: String = "/p") {
+    init(base: URL, cookie: String, streamBase: String = "/p") {
         self.base = base
-        self.token = token
-        self.cookieName = cookieName
+        self.cookie = cookie
         self.streamBase = streamBase
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpShouldSetCookies = true
@@ -75,8 +71,7 @@ struct FnOSClient {
         req.httpMethod = "GET"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue(Signer.authx(path: path, query: query), forHTTPHeaderField: "authx")
-        req.setValue(token, forHTTPHeaderField: "AccessToken")
-        req.setValue("\(cookieName)=\(token)", forHTTPHeaderField: "Cookie")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
         return try await send(req)
     }
 
@@ -85,8 +80,7 @@ struct FnOSClient {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue(Signer.authx(path: path, query: query), forHTTPHeaderField: "authx")
-        req.setValue(token, forHTTPHeaderField: "AccessToken")
-        req.setValue("\(cookieName)=\(token)", forHTTPHeaderField: "Cookie")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
         guard http.statusCode == 200 else { throw http.statusCode == 401 ? FnOSError.unauthorized : FnOSError.http(http.statusCode) }
@@ -132,10 +126,20 @@ struct FnOSClient {
         try await get("/p/api/v1/gallery/timeline", [("lan", "zh-CN")])
     }
 
-    func galleryList(offset: Int, limit: Int) async throws -> GalleryPage {
+    /// `start_time` / `end_time` with underscores, and `mode=index` — the
+    /// camelCase spelling the album endpoints use is rejected with
+    /// `code 400 invalid params` here.
+    func gallery(from: String, to: String, limit: Int = 600, offset: Int = 0) async throws -> GalleryPage {
         try await get("/p/api/v1/gallery/getList", [
-            ("offset", "\(offset)"), ("limit", "\(limit)"),
-            ("sort_by", "date_time"), ("sort_direction", "desc"), ("lan", "zh-CN"),
+            ("start_time", from), ("end_time", to),
+            ("limit", "\(limit)"), ("offset", "\(offset)"), ("mode", "index"),
+        ])
+    }
+
+    func albumDay(albumId: Int, from: String, to: String, limit: Int = 600) async throws -> GalleryPage {
+        try await get("/p/api/v1/album/baby/getList", [
+            ("startTime", from), ("endTime", to), ("albumId", "\(albumId)"),
+            ("offset", "0"), ("limit", "\(limit)"),
         ])
     }
 
@@ -158,6 +162,13 @@ struct FnOSClient {
         ])
     }
 
+    func grants() async throws -> AlbumListPage {
+        try await get("/p/api/v1/album_grant/list_to_me", [
+            ("offset", "0"), ("limit", "200"),
+            ("sort_by", "share_mod_time"), ("sort_direction", "desc"),
+        ])
+    }
+
     func tags() async throws -> TagPage {
         try await get("/p/api/v1/explore/tags", [("offset", "0"), ("limit", "200"), ("lan", "zh-CN")])
     }
@@ -166,8 +177,12 @@ struct FnOSClient {
         try await get("/p/api/v1/explore/geos", [("offset", "0"), ("limit", "200"), ("lan", "zh-CN")])
     }
 
-    func userInfo() async throws -> [String: JSONAny] {
+    func userInfo() async throws -> AccountInfo {
         try await get("/p/api/v1/user/info")
+    }
+
+    func shareLinks() async throws -> ShareLinkPage {
+        try await get("/p/api/v1/share_link/list", [("offset", "0"), ("limit", "100")])
     }
 
     func sysConfig() async throws -> [String: JSONAny] {
@@ -177,8 +192,8 @@ struct FnOSClient {
     /// The probe the connect sheet runs: a cheap endpoint whose failure mode is
     /// unambiguous (401 = identity, 5000 = signing, 200 = good).
     func probe() async throws -> String {
-        let cfg: [String: JSONAny] = try await get("/p/api/v1/sys_config/list", [("lan", "zh-CN")])
-        return "ok (\(cfg.count) keys)"
+        let me: AccountInfo = try await get("/p/api/v1/user/info")
+        return me.name ?? "ok"
     }
 }
 
