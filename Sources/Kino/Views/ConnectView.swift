@@ -12,6 +12,9 @@ struct ConnectView: View {
     @State private var cookie = ""
     @State private var showingLogin = false
     @State private var loginURL: URL?
+    @State private var account = ""
+    @State private var password = ""
+    @State private var signingIn = false
 
     #if DEBUG
     /// Prefills the session for end-to-end runs against a real server:
@@ -36,6 +39,34 @@ struct ConnectView: View {
                 }
 
                 field("服务器地址", text: $baseURL, prompt: "https://192.168.x.x:5667")
+                field("账号", text: $account, prompt: "飞牛账号")
+                secureField("密码", text: $password, prompt: "飞牛密码")
+
+                HStack(spacing: 10) {
+                    Button {
+                        signingIn = true
+                        Task {
+                            defer { signingIn = false }
+                            do {
+                                let session = try await NativeLogin.signIn(
+                                    base: URL(string: baseURL) ?? URL(string: "https://localhost")!,
+                                    account: account.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    password: password)
+                                cookie = session.cookie
+                                await model.connect(baseText: baseURL, cookie: session.cookie)
+                            } catch {
+                                model.errorText = (error as? LocalizedError)?.errorDescription
+                                    ?? String(describing: error)
+                            }
+                        }
+                    } label: {
+                        Text(signingIn ? "登录中…" : "登录")
+                            .frame(minWidth: 92)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.large)
+                    .disabled(signingIn || account.isEmpty || password.isEmpty)
+                }
 
                 HStack(spacing: 10) {
                     Button {
@@ -107,6 +138,18 @@ struct ConnectView: View {
                 }
                 .frame(width: 780, height: 620)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func secureField(_ label: String, text: Binding<String>, prompt: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(Theme.micro).foregroundStyle(.secondary)
+            SecureField(prompt, text: text)
+                .textFieldStyle(.plain)
+                .font(Theme.body)
+                .padding(.horizontal, 11).padding(.vertical, 9)
+                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 8))
         }
     }
 
