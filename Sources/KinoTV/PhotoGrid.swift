@@ -548,20 +548,30 @@ struct PhotoListScreen: View {
         filterable && FilterRail.offers(types: types, scope: nil)
     }
 
+    /// The pill's name in the focus relay: Menu out of the rail comes back here.
+    /// Named after the list, so a narrowing carried into another album cannot
+    /// hand the highlight to the previous one's pill.
+    private var pillKey: String {
+        "filter:\(group.isEmpty ? "pushed" : group)"
+    }
+
     /// The count beside the title says how many the list holds; once the rail has
     /// narrowed it, the number that matters is what is on screen. Replacing the
     /// total keeps the line from claiming 1,699 items over a dozen videos.
+    ///
+    /// The narrowing itself is not repeated here — the pill already says
+    /// 「· 视频」 — so a narrowed list states only how many are left.
     private var shownSubtitle: String? {
         guard filter != .all else { return subtitle }
-        let count = photos.filter { filter.matches($0) }.count
-        return "\(filter.title) \(count)"
+        return "\(photos.filter { filter.matches($0) }.count) 张"
     }
 
     var body: some View {
         FilterRailLayer(open: $railOpen, scope: nil,
                         chosenScope: $scope, chosenType: $filter,
                         types: types,
-                        gridTarget: .cell(group: group, index: 0)) {
+                        gridTarget: .cell(group: group, index: 0),
+                        pillKey: pillKey) {
             ScrollView {
                 VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
                     // Menu is the way back, and the tab bar answers it from
@@ -575,18 +585,24 @@ struct PhotoListScreen: View {
                         if let onBack {
                             BackChip(action: onBack)
                         }
-                        SectionHeader(
-                            title: title,
-                            subtitle: shownSubtitle.map { $0.isEmpty ? "" : $0 },
-                            compact: true)
-                        // A filter lives behind Play/Pause. The hint is a label,
-                        // not a button: the header control was never reachable by
-                        // an arrow press, and a visible control the remote cannot
-                        // land on is a fake entry. Same rule as the timeline's.
+                        // With a filter the title sits inside the pill — the
+                        // rail collapsed is what the pill is, and the rail is
+                        // where this list gets narrowed. Without one (a media
+                        // type, which is already one type) there is nothing to
+                        // open, so it is the plain heading it always was.
                         if canFilter {
-                            Text("播放键筛选")
+                            FilterPill(title: title, scope: scope, type: filter,
+                                       open: $railOpen, key: pillKey)
+                        } else {
+                            SectionHeader(
+                                title: title,
+                                subtitle: shownSubtitle.map { $0.isEmpty ? "" : $0 },
+                                compact: true)
+                        }
+                        if canFilter, let shownSubtitle, !shownSubtitle.isEmpty {
+                            Text(shownSubtitle)
                                 .font(TVTheme.small)
-                                .foregroundStyle(.quaternary)
+                                .foregroundStyle(.tertiary)
                         }
                         Spacer(minLength: 0)
                     }

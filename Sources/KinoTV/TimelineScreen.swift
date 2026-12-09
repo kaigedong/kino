@@ -44,6 +44,10 @@ struct TimelineScreen: View {
     /// One focus-relay name for the narrowed run: it is one list, not one per day.
     static let narrowedGroup = "timeline:narrowed"
 
+    /// The filter pill's name in the focus relay: closing the rail has to hand
+    /// the highlight back to the pill that opened it.
+    static let pillKey = "filter:timeline"
+
     /// True when the rail asks for something the per-day timeline cannot answer,
     /// which is every case except 全部 over 全部.
     private var narrowedOn: Bool { scope != .all || type != .all }
@@ -61,7 +65,8 @@ struct TimelineScreen: View {
         FilterRailLayer(open: $railOpen, scope: .all,
                         chosenScope: $scope, chosenType: $type,
                         types: types,
-                        gridTarget: gridTarget) {
+                        gridTarget: gridTarget,
+                        pillKey: Self.pillKey) {
             ScrollView {
                 // The header sits above the lazy stack instead of inside it:
                 // the focus engine links a control to the grid when they are
@@ -120,27 +125,21 @@ struct TimelineScreen: View {
         return months.first?.days.first.map { .cell(group: Self.group(for: $0), index: 0) }
     }
 
-    /// `照片 1,522 天`, the funnel, and the slideshow.
+    /// The filter pill, the count, and the slideshow.
     ///
-    /// The title is quiet rather than gone: the tab bar says 照片 too, but a
-    /// screen with no title at all reads as a mistake, and the count beside it
-    /// is the only place the size of the library is stated.
+    /// The pill carries the title: it is the rail collapsed, and the rail is the
+    /// one place 范围 and 类型 live, so the thing that names the page and the
+    /// thing that opens the filter are the same object. It is a real control —
+    /// select opens the rail, Menu out of the rail comes back here — which is
+    /// what the old 「播放键筛选」 hint could never be. The count stays plain text
+    /// beside it: it is a fact about the library, not something to press.
     private var header: some View {
         HStack(spacing: 14) {
-            // A filter lives behind Play/Pause. The hint is a label, not a
-            // button: a focusable control in this header was never in the focus
-            // graph (up from the first tile went to the tab bar), and a visible
-            // control the remote cannot land on is a fake entry.
-            Image(systemName: FilterRail.symbol)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.tertiary)
-            Text("照片").font(TVTheme.listTitle)
+            FilterPill(title: "照片", scope: scope, type: type,
+                       open: $railOpen, key: Self.pillKey)
             Text(countLabel)
                 .font(TVTheme.small)
                 .foregroundStyle(.tertiary)
-            Text("播放键筛选")
-                .font(TVTheme.small)
-                .foregroundStyle(.quaternary)
             Spacer(minLength: 0)
         }
         .overlay(alignment: .trailing) {

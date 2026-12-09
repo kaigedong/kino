@@ -49,6 +49,13 @@ enum TVTheme {
     static let rWindow: CGFloat = 16
     static let rCard: CGFloat = 12
     static let rTile: CGFloat = 7
+    /// The filter panel. Rounder than a card on purpose: the panel is nearly
+    /// full height, and a 16pt corner on a 900pt slab reads as a rectangle with
+    /// the corners knocked off rather than as a sheet of glass floating over the
+    /// photographs. 28 is what a full-height panel needs.
+    static let rPanel: CGFloat = 28
+    /// A row inside that panel, and the pill it collapses into.
+    static let rPill: CGFloat = 16
 
     // MARK: - Rhythm
 
@@ -75,6 +82,13 @@ enum TVTheme {
     // MARK: - Motion
 
     static let spring = Animation.spring(response: 0.34, dampingFraction: 0.78)
+
+    /// 弹一下. The panel and the pill it collapses into are one object changing
+    /// shape, so the arrival overshoots a little and settles: 0.5 damping is a
+    /// small bounce at three metres, and 0.42 response keeps it from feeling
+    /// sluggish behind the press. `spring` stays the quiet one used everywhere
+    /// else — a grid of photographs that bounced would be a fairground.
+    static let bouncy = Animation.spring(response: 0.42, dampingFraction: 0.55)
 }
 
 extension View {
@@ -89,5 +103,18 @@ extension View {
 
     func kinoGlassCapsule() -> some View {
         self.glassEffect(.regular, in: .capsule)
+    }
+
+    /// The filter rail's sheet.
+    ///
+    /// Glass over a wall of photographs is a window, and a window is not a place
+    /// to read row labels on: with a sunset tile behind it the panel brightened
+    /// and the rows lost contrast (1080p screenshot, 视频 filter). A black tint
+    /// keeps the blur — the panel still says "there are photographs underneath" —
+    /// but pulls it back to a slab that text can sit on. Still the one material:
+    /// the tint is the same glass answering the same question, darker.
+    func kinoGlassPanel(_ radius: CGFloat) -> some View {
+        self.glassEffect(.regular.tint(.black.opacity(0.42)),
+                         in: .rect(cornerRadius: radius))
     }
 }
