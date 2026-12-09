@@ -13,10 +13,12 @@ import CryptoKit
 ///
 /// `path` is the request path **without** the query string.
 enum Signer {
-    private static let key = "REDACTED_FNOS_SIGN_KEY"
+    /// Supplied by the build, not by this repository: these are the fnOS web
+    /// client's own constants. Generate `SignerKey.swift` with
+    /// `tools/setup-signer-key.sh`; it is gitignored on purpose.
+    private static let key = SignerKey.key
 
-    /// The client key the web app ships obfuscated as `bytes ^ 119`.
-    private static let apiKey = "REDACTED_FNOS_API_KEY"
+    private static let apiKey = SignerKey.apiKey
 
     static func authx(path: String, query: [(String, String)] = [], body: Data? = nil, method: String = "GET") -> String {
         let nonce = String(Int.random(in: 100_000..<1_000_000))

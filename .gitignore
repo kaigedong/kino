@@ -12,3 +12,4 @@ DerivedData/
 Screenshots/
 .env
 *.log
+Sources/Kino/Net/SignerKey.swift

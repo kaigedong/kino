@@ -13,6 +13,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [ ! -f Sources/Kino/Net/SignerKey.swift ]; then
+  echo "Missing Sources/Kino/Net/SignerKey.swift." >&2
+  echo "Run: KINO_SIGN_KEY=... KINO_API_KEY=... ./tools/setup-signer-key.sh" >&2
+  exit 2
+fi
+
 MODE="${1:-device}"
 APP="KinoTV"
 BUNDLE_ID="app.kino.tv"
