@@ -209,10 +209,10 @@ struct FilterRailLayer<Content: View>: View {
     @Binding var chosenScope: PhotoScope
     @Binding var chosenType: PhotoTypeFilter
     let types: [PhotoTypeFilter]
-    /// The funnel's focus key. Menu hands the highlight back to it.
-    let funnelKey: String
     /// Where the highlight goes on a right press, the way back into the list.
-    let gridTarget: FocusRelay.Target
+    /// Nil when the list behind the rail has nothing to put it on: a request
+    /// nobody can consume would leave the screen with no highlight at all.
+    let gridTarget: FocusRelay.Target?
     @ViewBuilder let content: () -> Content
 
     @Environment(FocusRelay.self) private var relay
@@ -266,11 +266,11 @@ struct FilterRailLayer<Content: View>: View {
     /// direction press — the right press that got here is one of those.
     private func dismiss(_ how: FilterRail.Dismissal) {
         // There is no focusable funnel in the header any more: both exits hand
-        // the highlight back to the first photograph, which is always there.
-        let target: FocusRelay.Target = gridTarget
+        // the highlight back to the first photograph, and `gridTarget` is that
+        // photograph — nil only when the list came back with none.
         DispatchQueue.main.async {
             open = false
-            relay.focus(target)
+            relay.focus(gridTarget)
         }
     }
 }

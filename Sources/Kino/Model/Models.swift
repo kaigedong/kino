@@ -177,19 +177,6 @@ struct AlbumListPage: Decodable {
     init(from decoder: Decoder) throws { list = try ListPayload.decode(Album.self, from: decoder) }
 }
 
-struct AlbumItemPage: Decodable {
-    let albumId: Int?
-    let albumName: String?
-    let photoCount: Int?
-    let videoCount: Int?
-    let posterUrl: String?
-    let birthday: String?
-    let ownerName: String?
-    let category: Int?
-    let startDateTime: String?
-    let endDateTime: String?
-}
-
 // MARK: - Gallery
 
 struct GalleryPage: Decodable {
@@ -356,20 +343,6 @@ struct MediaCategory: Decodable, Identifiable, Hashable {
 struct MediaCategoryPage: Decodable {
     let list: [MediaCategory]?
     init(from decoder: Decoder) throws { list = try ListPayload.decode(MediaCategory.self, from: decoder) }
-}
-
-// MARK: - Search filters
-
-struct SearchFilter: Decodable, Identifiable, Hashable {
-    let filterName: String?
-    let filterValues: [String]?
-
-    var id: String { filterName ?? UUID().uuidString }
-}
-
-struct SearchFilterPage: Decodable {
-    let list: [SearchFilter]?
-    init(from decoder: Decoder) throws { list = try ListPayload.decode(SearchFilter.self, from: decoder) }
 }
 
 // MARK: - Shares and account

@@ -381,10 +381,6 @@ struct FnOSClient {
         ])
     }
 
-    func searchFilters() async throws -> SearchFilterPage {
-        try await get("/p/api/v1/search/filterlist", [("show_shooting_information", "1")])
-    }
-
     func albumDay(albumId: Int, from: String, to: String, limit: Int = 600) async throws -> GalleryPage {
         try await get("/p/api/v1/album/baby/getList", [
             ("startTime", from), ("endTime", to), ("albumId", "\(albumId)"),
@@ -434,10 +430,6 @@ struct FnOSClient {
         try await get("/p/api/v1/share_link/list", [("offset", "0"), ("limit", "100")])
     }
 
-    func sysConfig() async throws -> [String: JSONAny] {
-        try await get("/p/api/v1/sys_config/list", [("lan", "zh-CN")])
-    }
-
     /// The probe the connect sheet runs: a cheap endpoint whose failure mode is
     /// unambiguous (401 = identity, 5000 = signing, 200 = good).
     func probe() async throws -> String {
@@ -445,23 +437,6 @@ struct FnOSClient {
         return me.name ?? "ok"
     }
 }
-
-/// A lane for values whose shape the app does not pin down — configuration
-/// blobs, user info. Decoding them strictly would break on any server version.
-struct JSONAny: Decodable {
-    let value: Any
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if let v = try? c.decode(Bool.self) { value = v }
-        else if let v = try? c.decode(Int.self) { value = v }
-        else if let v = try? c.decode(Double.self) { value = v }
-        else if let v = try? c.decode(String.self) { value = v }
-        else if let v = try? c.decode([JSONAny].self) { value = v.map(\.value) }
-        else if let v = try? c.decode([String: JSONAny].self) { value = v.mapValues(\.value) }
-        else { value = NSNull() }
-    }
-}
-
 
 /// Accepts the server trust of exactly one host. A photo app for a home NAS
 /// has no alternative: the certificate is self-signed and there is no CA to
