@@ -49,6 +49,10 @@ struct RootView: View {
                     label: request.label,
                     client: client,
                     extend: request.extend,
+                    // 回收站 opened this one: the viewer's actions become 还原 and
+                    // 彻底删除, and both take the photograph out of the bin the
+                    // grid behind is showing.
+                    trash: request.trash,
                     onClose: { position, _ in
                         // Back to the tile the person opened, in the grid they
                         // opened it from. The group matters: the timeline has a

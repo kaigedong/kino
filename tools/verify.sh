@@ -17,6 +17,10 @@ OUT=/tmp/kino-verify-build
 BIN="$OUT/kino-verify"
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp Sources/Kino/Net/Signer.swift "$OUT/"
+# SignerKey.swift is generated and gitignored, but Signer.swift will not
+# compile without it: the snapshot build has to run setup-signer-key.sh
+# first, exactly like the app does.
+cp Sources/Kino/Net/SignerKey.swift "$OUT/"
 cp Sources/Kino/Net/FnOSClient.swift "$OUT/"
 cp Sources/Kino/Net/AlbumQueries.swift "$OUT/"
 cp Sources/Kino/Net/SearchQueries.swift "$OUT/"

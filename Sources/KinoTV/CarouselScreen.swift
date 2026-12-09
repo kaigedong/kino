@@ -196,7 +196,16 @@ struct CarouselScreen: View {
     @State private var zoomed = false
     @State private var advance: Task<Void, Never>?
 
-    private static let slideSeconds: UInt64 = 9
+    /// 设置 → 轮播 → 幻灯片时长: how long one frame stays on screen, in seconds.
+    /// It was a constant nine before that row existed, and nine read as long on a
+    /// photograph the person had already seen.
+    ///
+    /// A property rather than a capture at launch, so a person who lengthens a
+    /// slide while the slideshow is running gets the longer frame on the next
+    /// turn of the loop instead of on the next launch — the settings screen is
+    /// reachable from the tab bar at any time, and a duration that only lands
+    /// after a relaunch would look like a setting that does not work.
+    private var slideSeconds: UInt64 { UInt64(max(1, settings.carouselSlideSeconds)) }
 
     var body: some View {
         ZStack {
@@ -219,8 +228,12 @@ struct CarouselScreen: View {
                     .ignoresSafeArea()
                     // A slow push in. Static slides read as a slideshow; a
                     // drifting frame reads as a photograph someone is holding.
+                    // The push is timed to the slide now that the slide is a
+                    // setting: a fixed twelve seconds was cut in half by a
+                    // four-second frame and finished long before the picture
+                    // changed at fifteen.
                     .scaleEffect(zoomed ? 1.05 : 1.0)
-                    .animation(.easeInOut(duration: 12), value: zoomed)
+                    .animation(.easeInOut(duration: Double(slideSeconds)), value: zoomed)
                     .opacity(shown ? 1 : 0)
                     .animation(.easeInOut(duration: 1.1), value: shown)
 
@@ -306,6 +319,7 @@ struct CarouselScreen: View {
         }
     }
 
+    @MainActor
     private func run() async {
         // The deck's `next()` is not free: it may ask the server for up to six
         // days of photographs before it finds a landscape frame. Asking for the
@@ -327,7 +341,11 @@ struct CarouselScreen: View {
             zoomed = true
             // Fetched during the slide, not before the cut.
             upcoming = await deck.next()
-            try? await Task.sleep(nanoseconds: Self.slideSeconds * 1_000_000_000 - 900_000_000)
+            // The fade pair above already spent 0.6 + 0.3 of the frame's time, so
+            // the wait that is left is the setting minus that. Read here rather
+            // than once at the top of the loop: a change made in 设置 lands on the
+            // next frame.
+            try? await Task.sleep(nanoseconds: slideSeconds * 1_000_000_000 - 900_000_000)
         }
     }
 }

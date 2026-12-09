@@ -15,14 +15,20 @@ struct ViewerRequest: Identifiable {
     /// Set when the run has neighbours to walk into: the timeline and a growth
     /// album do, a search result or a person's photographs do not.
     var extend: ViewerExtend?
+    /// Opened from 回收站. The viewer's two actions become 还原 and 删除, both of
+    /// which act on a photograph the library can no longer show: restoring it
+    /// puts it back where it came from, deleting it is the second half of what
+    /// 删除 in the library only ever means the first half of.
+    var trash: Bool = false
 
     init(photos: [Photo], index: Int, label: String?, origin: String = "",
-         extend: ViewerExtend? = nil) {
+         extend: ViewerExtend? = nil, trash: Bool = false) {
         self.photos = photos
         self.index = index
         self.label = label
         self.origin = origin
         self.extend = extend
+        self.trash = trash
     }
 }
 
@@ -52,15 +58,15 @@ enum TVRoute: Equatable {
     }
 }
 
-/// The seven places an Apple TV app is allowed to have. Everything the Mac has
+/// The six places an Apple TV app is allowed to have. Everything the Mac has
 /// in a sidebar is either one of these or a row inside one of them.
 ///
-/// 设置 was last while there were six. 搜索 joins it at the end: a search box is
-/// a utility rather than a place in the library, and appending it keeps every
-/// existing section where the remote already expects it — six tabs in the bar
-/// were muscle memory before this one existed.
+/// 搜索 was the seventh and it is gone again: a search box is a utility, not a
+/// place in the library, so it is a button on the bar that slides a glass field
+/// over whatever is on screen (`SearchOverlay`). A section of its own spent a
+/// tab of muscle memory on something a person uses for ten seconds.
 enum TVTab: String, CaseIterable, Identifiable {
-    case photos, albums, people, categories, trash, settings, search
+    case photos, albums, people, categories, trash, settings
 
     var id: String { rawValue }
 
@@ -72,7 +78,6 @@ enum TVTab: String, CaseIterable, Identifiable {
         case .categories: return "分类"
         case .trash: return "回收站"
         case .settings: return "设置"
-        case .search: return "搜索"
         }
     }
 
@@ -84,12 +89,12 @@ enum TVTab: String, CaseIterable, Identifiable {
         case .categories: return "square.grid.2x2"
         case .trash: return "trash"
         case .settings: return "gearshape"
-        case .search: return "magnifyingglass"
         }
     }
 }
 
-/// The tab bar. One window, seven sections, and the viewer on top of all of it.
+/// The tab bar. One window, six sections, a search button at the end of the row,
+/// and the viewer on top of all of it.
 struct LibraryTabs: View {
     let client: FnOSClient
     let months: [MonthSection]
@@ -112,6 +117,26 @@ struct LibraryTabs: View {
     @Environment(AppSettings.self) private var settings
     @Environment(FocusAmbience.self) private var ambience
     @State private var selection: TVTab = Self.startingTab
+    @FocusState private var barFocus: TVTab?
+    /// 搜索浮层开着没有. It is not a section: the bar keeps whatever section was
+    /// on screen behind it, and closing the layer puts the person back there.
+    @State private var searchOpen = Self.startsSearching
+    /// The button's own focus. Separate from `barFocus` on purpose — nothing on
+    /// the bar selects while the highlight is out here.
+    @FocusState private var searchFocused: Bool
+    /// Whether the search button is where the highlight last stood. The focus
+    /// engine moves the highlight first and delivers the move command after, so
+    /// by the time anything can ask `searchFocused` it is already false; this is
+    /// the only record of where the press started. See `onChange(of: barFocus)`.
+    @State private var leftFromSearch = false
+    /// 这一屏上有没有一个浮层正在等人回答（设置的选择面板、回收站的提问）。
+    ///
+    /// 浮层开着的时候标签栏也要关掉，这是焦点那条老规矩的另一半：浮层原来只
+    /// 关掉自己背后的内容，可它背后还不是整屏——标签栏是兄弟，照样能聚焦。于是
+    /// 被关掉的那一行把焦点丢给焦点引擎，引擎就近挑中的是标签栏的第一个分区，
+    /// 分区跟着换，表现就是"选完一项，背后的页面自己跳回照片"（模拟器实测）。
+    /// 标签栏关掉之后，"浮层在时能聚焦的只有浮层"这句话才真的成立。
+    @State private var barBlocked = false
     @State private var carousel = false
     /// Last time a remote button was seen. The slideshow enters after five
     /// minutes of it not moving.
@@ -130,12 +155,22 @@ struct LibraryTabs: View {
         let env = ProcessInfo.processInfo.environment
         if let raw = env["KINO_TAB"],
            let tab = TVTab(rawValue: raw) { return tab }
-        // A prefilled search is only useful on the search tab, so asking for one
-        // is also asking for the tab. Verified: `KINO_SEARCH=婚礼` alone lands on
-        // 搜索 with the query running.
-        if let prefilled = env["KINO_SEARCH"], !prefilled.isEmpty { return .search }
         #endif
         return .photos
+    }
+
+    /// 搜索浮层是不是一启动就开着.
+    ///
+    /// `KINO_SEARCH=婚礼` used to mean "start on the 搜索 tab": the tab is gone,
+    /// so the same hook now means "start with the layer up", with the field
+    /// prefilled by the layer itself. Debug builds only, the same idea as
+    /// `KINO_TAB` — a headless run cannot steer a remote to the button.
+    private static var startsSearching: Bool {
+        #if DEBUG
+        if let prefill = ProcessInfo.processInfo.environment["KINO_SEARCH"],
+           !prefill.isEmpty { return true }
+        #endif
+        return false
     }
 
     /// How long the app waits before showing the slideshow: 设置 → 轮播 → 闲置进入.
@@ -152,49 +187,171 @@ struct LibraryTabs: View {
         return TimeInterval(settings.carouselIdleMinutes * 60)
     }
 
+    /// The bar the remote actually moves along.
+    ///
+    /// `TabView` looked native and cost a full-screen snapshot on every switch
+    /// (see the comment on the content below). This is the same capsule, the
+    /// same icons and labels, and the same rule that focusing a section switches
+    /// to it; the only thing missing is the snapshot.
+    ///
+    /// 搜索 是这一行末尾的第七个停靠点，不是第七个分区：胶囊左对齐到内容边距
+    /// （和它下面的网格同一列），按钮贴在右缘，两者都在同一条上边线里——所以
+    /// 它读起来是"标签栏旁边的一个按钮"，而不是一个被拉长了的标签栏。
+    private var tabBar: some View {
+        HStack(spacing: 18) {
+            sectionCapsule
+            Spacer(minLength: 24)
+            searchButton
+        }
+        // 见 `barBlocked`：浮层在的时候标签栏不能接焦点，否则被关掉的内容会把
+        // 焦点甩给它，分区跟着换。
+        .disabled(barBlocked)
+        .padding(.horizontal, TVTheme.gutter)
+        .padding(.top, 26)
+        .padding(.bottom, 10)
+    }
+
+    private var sectionCapsule: some View {
+        HStack(spacing: 6) {
+            ForEach(TVTab.allCases) { tab in
+                Button {
+                    selection = tab
+                } label: {
+                    Label(tab.title, systemImage: tab.symbol)
+                        .font(.system(size: 21, weight: .medium))
+                        .fixedSize()
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .foregroundStyle(selection == tab ? Color.black : Color.white.opacity(0.92))
+                        .background(selection == tab ? Color.white : Color.clear, in: .capsule)
+                        .scaleEffect(barFocus == tab ? 1.04 : 1)
+                }
+                .buttonStyle(.plain)
+                .focused($barFocus, equals: tab)
+                .accessibilityAddTraits(selection == tab ? [.isSelected] : [])
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(8)
+        .kinoGlassCapsule()
+        .animation(.easeOut(duration: 0.16), value: selection)
+    }
+
+    /// 搜索按钮：胶囊末尾的一枚玻璃圆钮。
+    ///
+    /// 它不参与选中态（白底黑字永远留在分区胶囊里），聚焦只放大一点、亮一层
+    /// 薄白——按确认键不换分区，只把浮层滑出来。`.buttonStyle(.plain)` 不画
+    /// 焦点板，所以这两样就是全部提示。
+    private var searchButton: some View {
+        Button {
+            lastInput = Date()
+            // 上一屏留下的焦点请求属于上一屏：浮层打开后不该被它拽走。
+            relay.pending = nil
+            searchOpen = true
+        } label: {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 23, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.95))
+                .frame(width: 44, height: 44)
+                .background(searchFocused ? Color.white.opacity(0.22) : Color.clear,
+                            in: .circle)
+                .padding(9)
+                .kinoGlassCapsule()
+                .scaleEffect(searchFocused ? 1.06 : 1)
+        }
+        .buttonStyle(.plain)
+        .focused($searchFocused)
+        .animation(.easeOut(duration: 0.16), value: searchFocused)
+        .accessibilityLabel(Text("搜索"))
+    }
+
     var body: some View {
-        TabView(selection: $selection) {
-            PhotosTab(client: client, months: months, dayCount: dayCount,
-                      onOpen: onOpen,
-                      // 轮播 开/关. Off takes the entry away as well as the idle
-                      // entry: the blue 轮播 chip row is a shortcut to a switched
-                      // off feature, and a control that opens something the person
-                      // just turned off is a dead control.
-                      showsCarousel: settings.carouselEnabled,
-                      onCarousel: { carousel = true })
-                .tabItem { Label(TVTab.photos.title, systemImage: TVTab.photos.symbol) }
-                .tag(TVTab.photos)
+        ZStack {
+            VStack(spacing: 0) {
+                tabBar
+                // The six sections stay mounted so their scroll position, loaded
+                // photos and focus history survive a switch. Only the selected one
+                // is visible and interactive. This is deliberately not a `TabView`:
+                // tvOS animates that by snapshotting the outgoing screen
+                // (`_UITabBarTVTransitioner` + `CARenderServerSnapshot`), which cost
+                // 200-240 ms per switch here and scales with the screen on a 4K
+                // television. A plain crossfade does not snapshot anything.
+                ZStack {
+                    PhotosTab(client: client, months: months, dayCount: dayCount,
+                              onOpen: onOpen,
+                              showsCarousel: settings.carouselEnabled,
+                              onCarousel: { carousel = true })
+                        .tabPage(.photos, selection: selection)
 
-            AlbumsTab(client: client, route: $route, pop: pop, onOpen: onOpen)
-                .tabItem { Label(TVTab.albums.title, systemImage: TVTab.albums.symbol) }
-                .tag(TVTab.albums)
+                    AlbumsTab(client: client, route: $route, pop: pop, onOpen: onOpen)
+                        .tabPage(.albums, selection: selection)
 
-            PeopleTab(client: client, route: $route, pop: pop, onOpen: onOpen)
-                .tabItem { Label(TVTab.people.title, systemImage: TVTab.people.symbol) }
-                .tag(TVTab.people)
+                    PeopleTab(client: client, route: $route, pop: pop, onOpen: onOpen)
+                        .tabPage(.people, selection: selection)
 
-            CategoriesTab(client: client, route: $route, pop: pop, onOpen: onOpen)
-                .tabItem { Label(TVTab.categories.title, systemImage: TVTab.categories.symbol) }
-                .tag(TVTab.categories)
+                    CategoriesTab(client: client, route: $route, pop: pop, onOpen: onOpen)
+                        .tabPage(.categories, selection: selection)
 
-            TrashTab(client: client, onOpen: onOpen)
-                .tabItem { Label(TVTab.trash.title, systemImage: TVTab.trash.symbol) }
-                .tag(TVTab.trash)
+                    TrashTab(client: client, onOpen: onOpen, barBlocked: $barBlocked)
+                        .tabPage(.trash, selection: selection)
 
-            SettingsScreen(client: client, onSignOut: onSignOut,
-                           switching: switchingAccount,
-                           onSwitchAccount: onSwitchAccount)
-                .tabItem { Label(TVTab.settings.title, systemImage: TVTab.settings.symbol) }
-                .tag(TVTab.settings)
+                    SettingsScreen(client: client, onSignOut: onSignOut,
+                                   switching: switchingAccount,
+                                   onSwitchAccount: onSwitchAccount,
+                                   barBlocked: $barBlocked)
+                        .tabPage(.settings, selection: selection)
 
-            SearchScreen(client: client,
-                         onOpen: onOpen,
-                         // Menu on the 搜索 tab. The screen clears the field and
-                         // asks for this; the section belongs to the tab bar, so
-                         // this is the only place that can move it.
-                         onExit: { selection = .photos })
-                .tabItem { Label(TVTab.search.title, systemImage: TVTab.search.symbol) }
-                .tag(TVTab.search)
+                }
+            }
+            // 浮层开着的时候整条标签栏和整个分区都不接按键. The layer draws the
+            // field and the rows over what is already on screen, it does not
+            // replace it, so anything left focusable underneath is invisible
+            // focus: a press would land on a tab or a tile the person cannot see
+            // — the same reason RootView disables this whole view under the
+            // viewer.
+            .disabled(searchOpen)
+            .accessibilityHidden(searchOpen)
+
+            if searchOpen {
+                SearchOverlay(client: client,
+                              onOpen: onOpen,
+                              onClose: closeSearch)
+                    // 盖住标签栏和内容，但留在查看器下面：查看器是 RootView 的
+                    // 一层（zIndex 10），从结果里打开的照片在它上面，关掉照片
+                    // 还得回到结果列表。
+                    .zIndex(5)
+            }
+        }
+        // A focused section is the selected section, the way the system bar
+        // behaves. Select also switches, for a press that lands before focus.
+        .onChange(of: barFocus) { _, tab in
+            guard let tab else { return }
+            // 从搜索按钮上下来：焦点引擎按几何距离挑中的是「设置」，但搜索不是
+            // 第七个分区，路过它不该把屏幕换掉。所以焦点还给这一轮之前就已经
+            // 在显示的那个分区——赋值放在下一轮，因为焦点引擎刚改过它。
+            if leftFromSearch {
+                leftFromSearch = false
+                DispatchQueue.main.async { barFocus = selection }
+                return
+            }
+            // 高亮走到哪个分区，就换到哪个分区——这就是系统标签栏的手感。
+            // 被动焦点（内容被关掉时引擎就近抓到的第一个可聚焦物）不会走到这里：
+            // 那种时候标签栏本身是关掉的，见 `barBlocked`。
+            guard tab != selection else { return }
+            selection = tab
+        }
+        .onChange(of: searchFocused) { _, focused in
+            // 记下"焦点最后一站是搜索按钮"。焦点引擎先挪焦点、再派发命令，所以
+            // 已经没有任何一处能在离开的那一刻还看见 `searchFocused == true`；
+            // 这一笔就是唯一能说明来路的记录。
+            if focused { leftFromSearch = true }
+        }
+        .onAppear {
+            // The remote has to start somewhere, and on a TV that is the bar —
+            // unless the app opened straight into the search layer
+            // (`KINO_SEARCH`), whose field takes the highlight instead.
+            guard !searchOpen else { return }
+            DispatchQueue.main.async { barFocus = selection }
         }
         // Any button counts as someone being there. These handlers do not
         // consume the press; the focus engine has already dealt with it.
@@ -208,13 +365,23 @@ struct LibraryTabs: View {
         .onPlayPauseCommand { lastInput = Date() }
         .onExitCommand {
             lastInput = Date()
-            // The one place Menu is answered for navigation. When the focus is
-            // inside a pushed screen its own handler has already run and this is
-            // a no-op; when the focus was left on the tab bar — which is what
-            // happens after a push — this is the only handler that still sees
-            // the press. Before this existed, that press was swallowed here and
-            // the screen looked frozen.
-            pop()
+            // The one place Menu is answered for navigation, and it now answers
+            // for two layers.
+            //
+            // 浮层：收起它、清掉输入（输入活在浮层里，浮层没了就没了），焦点交给
+            // 打开它的那个按钮。它自己的 Menu 不另接一个处理器——这一层已经是它
+            // 的祖先，两处都接会让一次按键既收浮层又顺手 pop 掉底下的详情页。
+            //
+            // 详情页：when the focus is inside a pushed screen its own handler
+            // has already run and this is a no-op; when the focus was left on the
+            // tab bar — which is what happens after a push — this is the only
+            // handler that still sees the press. Before this existed, that press
+            // was swallowed here and the screen looked frozen.
+            if searchOpen {
+                closeSearch()
+            } else {
+                pop()
+            }
         }
         .onChange(of: selection, initial: true) { _, tab in
             // Changing sections is leaving the drill-down, not carrying it into
@@ -229,7 +396,10 @@ struct LibraryTabs: View {
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
-                guard !carousel, !viewerOpen, route == nil, settings.carouselEnabled else {
+                // 搜索浮层开着也算有人在用电视：手离开遥控器五分钟时浮层不能
+                // 被轮播顶掉，那会把正在输入的查询一起带走。
+                guard !carousel, !viewerOpen, route == nil, !searchOpen,
+                      settings.carouselEnabled else {
                     continue
                 }
                 if Date().timeIntervalSince(lastInput) > idleSeconds {
@@ -258,6 +428,19 @@ struct LibraryTabs: View {
         guard let route else { return }
         relay.focus(.control(route.originKey))
         self.route = nil
+    }
+
+    /// Menu 在搜索浮层上：收起它，焦点交回打开它的那枚按钮.
+    ///
+    /// 查询不用在这里清：输入活在 `SearchOverlay` 的 `@State` 里，浮层从屏幕上
+    /// 拿掉，下一次打开就是从提示语开始的一张白纸。`KINO_SEARCH` 的预填也还只
+    /// 跑一次——那个标记在浮层里，浮层被销毁、标记不会。
+    private func closeSearch() {
+        guard searchOpen else { return }
+        searchOpen = false
+        // 下一轮再给焦点：浮层连同它的键盘在这一轮消失，同一轮里赋值会被焦点
+        // 引擎丢掉，落点变成"最上面第一个可聚焦的东西"。
+        DispatchQueue.main.async { searchFocused = true }
     }
 }
 
@@ -771,215 +954,14 @@ private struct MediaScreen: View {
     }
 }
 
-// MARK: - 回收站
-
-private struct TrashTab: View {
-    let client: FnOSClient
-    let onOpen: (ViewerRequest) -> Void
-
-    @Environment(AppSettings.self) private var settings
-
-    @State private var photos: [Photo] = []
-    @State private var gridWidth: CGFloat = 0
-    @State private var question: ConfirmLayer.Question?
-    @State private var pendingAction: (() -> Void)?
-    @State private var notice: String?
-    /// True from the press on 清空 until the bin has actually drained. The server
-    /// deletes in the background, so this lasts a few seconds: the screen has to
-    /// say so, or a press that worked looks like a press that was ignored.
-    @State private var clearing = false
-    /// Where the question came from, so dismissing it puts the highlight back on
-    /// the thing that asked. Nothing behind the question stays focusable (it is
-    /// disabled while the question is up), so focus has to be handed back by
-    /// hand, the same way the viewer hands it back to its delete button.
-    private enum FocusTarget: Hashable {
-        case clear
-        case photo(Int)
-    }
-    @FocusState private var focus: FocusTarget?
-    @State private var returnFocus: FocusTarget?
-
-    /// The trash is a photograph grid too: same column count and the same
-    /// arithmetic as `PhotoGrid`, from the one function that holds it, so a
-    /// restored tile does not jump size when it goes back to its album.
-    private var trashTile: CGFloat {
-        TVGrid.tile(width: gridWidth, columns: settings.columns)
-    }
-
-    private static let clearQuestion = ConfirmLayer.Question(
-        title: "清空回收站？",
-        message: "里面的照片会被彻底删除，无法恢复。",
-        confirmLabel: "清空",
-        symbol: "trash.slash"
-    )
-
-    var body: some View {
-        ZStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    SectionHeader(title: "回收站",
-                                  subtitle: photos.isEmpty ? nil : "\(photos.count) 项")
-                        .padding(.top, 28)
-
-                    // Where the clear action lives has been wrong twice. As a
-                    // chip beside the title it was unreachable: a chip at the
-                    // right edge has no row above it to come down from, so the
-                    // remote never landed on it. As the last cell of the grid
-                    // the focus path worked, but it only appeared after
-                    // scrolling past every photograph — which on a bin with a
-                    // few dozen items is the same as not having it.
-                    //
-                    // A chip row is a single line of focus directly under the
-                    // tab bar (the row the 照片 tab uses for its shortcuts):
-                    // pressing down from the tab bar lands on it, select asks
-                    // the question, and it never scrolls out of view. It is
-                    // muted and the question opens on 取消, so the press that
-                    // lands here by accident still costs nothing. Verified on
-                    // the simulator with remote events: down → 清空回收站
-                    // focused, select → 取消 focused, Menu → focus back on the
-                    // chip.
-                    if !photos.isEmpty {
-                        HStack(spacing: 16) {
-                            Button {
-                                ask(Self.clearQuestion) { Task { await clearAll() } }
-                            } label: {
-                                Label("清空回收站", systemImage: "trash.slash")
-                                    .font(TVTheme.meta)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .frame(minWidth: 132, minHeight: 52)
-                            }
-                            .buttonStyle(.card)
-                            .focused($focus, equals: .clear)
-                            Spacer(minLength: 0)
-                        }
-                    }
-
-                    if photos.isEmpty {
-                        Text("回收站是空的").font(TVTheme.body).foregroundStyle(.tertiary)
-                            .padding(.top, 60)
-                    } else {
-                        LazyVGrid(columns: TVGrid.columns(tile: trashTile,
-                                                          count: settings.columns),
-                                  alignment: .leading, spacing: TVTheme.tileGap) {
-                            ForEach(photos) { photo in
-                                Button {
-                                    ask(ConfirmLayer.Question(
-                                        title: "恢复这张照片？",
-                                        message: "会放回原来的位置。",
-                                        confirmLabel: "恢复",
-                                        symbol: "arrow.uturn.backward")) {
-                                        Task { await restore(photo) }
-                                    }
-                                } label: {
-                                    PhotoTile(photo: photo, client: client, size: trashTile)
-                                }
-                                .buttonStyle(.card)
-                                .focused($focus, equals: .photo(photo.id))
-                            }
-                        }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width }
-                                          action: { gridWidth = $0 }
-                    }
-                }
-                .padding(.horizontal, TVTheme.gutter)
-                .padding(.bottom, 60)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            // Nothing behind the question or the progress may take focus. A
-            // highlight left on a grid cell keeps the remote's presses, so the
-            // press meant for 清空 would re-ask the question instead of answering
-            // it — that is exactly the "confirmation does nothing" case.
-            .disabled(question != nil || clearing)
-
-            if let question {
-                ConfirmLayer(question: question,
-                             onConfirm: { confirmPending() },
-                             onCancel: { dismissQuestion() })
-            }
-
-            if clearing {
-                HStack(spacing: 14) {
-                    ProgressView()
-                    Text("正在清空…").font(TVTheme.meta)
-                }
-                .padding(.horizontal, 22).padding(.vertical, 13)
-                .background(.black.opacity(0.6), in: .capsule)
-            } else if let notice {
-                Text(notice)
-                    .font(TVTheme.meta)
-                    .padding(.horizontal, 20).padding(.vertical, 11)
-                    .background(.black.opacity(0.6), in: .capsule)
-            }
-        }
-        .task { await reload() }
-    }
-
-    private func ask(_ q: ConfirmLayer.Question, action: @escaping () -> Void) {
-        // Remembered before the question goes up: once the content behind it is
-        // disabled the engine drops the highlight, so this is the last moment
-        // the answer is known.
-        returnFocus = focus
-        pendingAction = action
-        question = q
-    }
-
-    private func confirmPending() {
-        let action = pendingAction
-        dismissQuestion()
-        action?()
-    }
-
-    private func dismissQuestion() {
-        let back = returnFocus
-        returnFocus = nil
-        question = nil
-        pendingAction = nil
-        // The content was disabled while the question was up, so focus does not
-        // come back on its own; without this the highlight is on nothing and the
-        // remote looks dead. A confirmed clear has already removed the chip, in
-        // which case the assignment simply finds nothing to focus.
-        DispatchQueue.main.async { focus = back }
-    }
-
-    private func reload() async {
-        if let page = try? await client.recycleBin() { photos = page.list ?? [] }
-    }
-
-    private func restore(_ photo: Photo) async {
-        do {
-            try await client.restoreFromTrash([photo.id])
-        } catch {
-            show("恢复失败：\(Self.message(error))")
-            return
-        }
-        await reload()
-    }
-
-    private func clearAll() async {
-        clearing = true
-        notice = nil
-        defer { clearing = false }
-        do {
-            let drained = try await client.cleanTrash()
-            await reload()
-            // The task may still be running server-side. Say that instead of
-            // claiming the bin is empty while the grid still shows photographs.
-            show(drained ? "已清空" : "还在后台删除，稍后刷新看看")
-        } catch {
-            show("清空失败：\(Self.message(error))")
-        }
-    }
-
-    private static func message(_ error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-    }
-
-    private func show(_ text: String) {
-        notice = text
-        Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if notice == text { notice = nil }
-        }
+private extension View {
+    /// One section of the custom tab container: mounted, but only the selected
+    /// one is visible, interactive and exposed to accessibility.
+    func tabPage(_ tab: TVTab, selection: TVTab) -> some View {
+        self
+            .opacity(selection == tab ? 1 : 0)
+            .allowsHitTesting(selection == tab)
+            .disabled(selection != tab)
+            .accessibilityHidden(selection != tab)
     }
 }

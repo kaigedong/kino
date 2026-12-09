@@ -79,8 +79,13 @@ final class AppSettings {
     /// What the pickers offer. The model owns the list so the screen's options and
     /// the value that gets stored cannot drift apart.
     static let columnChoices = [4, 5, 6, 7]
-    static let seekChoices = [10, 30]
+    /// ← → in a video: 5 is the frame-by-frame-ish nudge someone wants on a
+    /// clip that is mostly still, 30 the jump over a talking head.
+    static let seekChoices = [5, 10, 30]
     static let idleChoices = [3, 5, 10]
+    /// How long one slideshow frame stays. The shipped value was a constant nine
+    /// seconds and it read as long on a photograph the person had already seen.
+    static let slideChoices = [4, 6, 8, 10, 15]
 
     // Reading happened in `init`, so the observers below never fire for a value
     // that came out of the defaults: a property set inside its own initializer
@@ -97,6 +102,13 @@ final class AppSettings {
     /// How far ← → jump in a video whose bar is open.
     var seekStep: Int {
         didSet { defaults.set(seekStep, forKey: Key.seekStep) }
+    }
+
+    /// 幻灯片: how many seconds one slideshow frame stays on screen. The deck
+    /// picks the next photograph while the previous one is showing, so this is
+    /// the time a person actually gets to look at it.
+    var carouselSlideSeconds: Int {
+        didSet { defaults.set(carouselSlideSeconds, forKey: Key.carouselSlideSeconds) }
     }
 
     var autoplayVideo: Bool {
@@ -170,6 +182,7 @@ final class AppSettings {
         static let columns = "settings.columns"
         static let counterMode = "settings.counter"
         static let seekStep = "settings.seek"
+        static let carouselSlideSeconds = "settings.carouselSlide"
         static let autoplayVideo = "settings.autoplayVideo"
         static let autoplayLive = "settings.autoplayLive"
         static let carouselEnabled = "settings.carousel"
@@ -196,6 +209,9 @@ final class AppSettings {
                         .flatMap(CounterMode.init(rawValue:))) ?? .always
         seekStep = Self.nearest(defaults.object(forKey: Key.seekStep) as? Int,
                                 in: Self.seekChoices, fallback: 10)
+        carouselSlideSeconds =
+            Self.nearest(defaults.object(forKey: Key.carouselSlideSeconds) as? Int,
+                         in: Self.slideChoices, fallback: 6)
 
         // `object(forKey:) as? Bool` rather than `bool(forKey:)`, for the same
         // reason: absent must read as the default, not as false.

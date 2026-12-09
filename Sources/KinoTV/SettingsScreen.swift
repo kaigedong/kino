@@ -2,11 +2,22 @@ import SwiftUI
 
 /// 设置: the handful of decisions this app leaves to its owner.
 ///
-/// A grouped list rather than a grid: a person reads these once, looks for one
-/// they remember, and leaves. Each row states its current value, so the screen
-/// answers "what did I set this to" without opening anything. Select either flips
-/// the value (开/关) or opens a small layer of choices; there is no 应用 button,
-/// because a setting that needs confirming is a form and this is a television.
+/// A list rather than a grid: a person reads these once, looks for the one they
+/// remember, and leaves. Each row states its current value, so the screen answers
+/// "what did I set this to" without opening anything. Select either flips the value
+/// (开/关) or opens a small panel of choices; there is no 应用 button, because a
+/// setting that needs confirming is a form and this is a television.
+///
+/// The anatomy is the system's, not a card of rows. Every row is its own plate
+/// standing straight on the canvas — symbol in a rounded tile, title, value hard
+/// right, a hairline in the gap between rows of one group and nothing between
+/// groups but space and a small heading. The first version wrapped each group in
+/// one glass card with 1pt dividers inside it and it read as a web form: a page of
+/// boxes with a table in each. On a ten-foot screen a list is a column you feel
+/// your way down with a remote, one row lit at a time; a card around the group is
+/// exactly what stops a row from looking like the thing the highlight belongs to.
+/// The plates are the `.card` style's own, so the highlight is the system's
+/// gesture and not a wash this file invented.
 ///
 /// What is deliberately not here, and why. These are design decisions, not
 /// preferences, and a switch for each of them would make the picture worse:
@@ -34,6 +45,9 @@ struct SettingsScreen: View {
     /// the same reason 退出登录 is: it covers the whole window.
     let switching: Bool
     let onSwitchAccount: () -> Void
+    /// 选择面板开着的时候把标签栏一起关掉。理由在 `LibraryTabs.barBlocked`：
+    /// 只关自己背后的内容不够，标签栏是兄弟，被关掉的行会把焦点甩给它。
+    @Binding var barBlocked: Bool
 
     @Environment(AppSettings.self) private var settings
 
@@ -77,9 +91,10 @@ struct SettingsScreen: View {
         case autoplayVideo
         case autoplayLive
         case carousel
-        case carouselIdle
         case carouselSource
         case carouselPick
+        case carouselSlide
+        case carouselIdle
         case carouselLandscape
         case carouselFit
         case prefetch
@@ -104,6 +119,7 @@ struct SettingsScreen: View {
             case .carouselIdle: return "闲置进入"
             case .carouselSource: return "来源"
             case .carouselPick: return "具体对象"
+            case .carouselSlide: return "幻灯片时长"
             case .carouselLandscape: return "优先横图"
             case .carouselFit: return "画面"
             case .prefetch: return "原图预热"
@@ -117,11 +133,45 @@ struct SettingsScreen: View {
             }
         }
 
+        /// The glyph on the tile in front of the title.
+        ///
+        /// Written out per row rather than derived from the group: two rows of
+        /// one group often do different jobs (来源 and 画面), and an icon that
+        /// only repeats the group heading is decoration. Every symbol here ships
+        /// in SF Symbols 2 or earlier, so none of them can come out as a blank
+        /// tile on a set this build has not been tried against.
+        var symbol: String {
+            switch self {
+            case .columns: return "square.grid.3x2"
+            case .immersive: return "circle.lefthalf.filled"
+            case .blur: return "camera.filters"
+            case .counter: return "number.square"
+            case .seek: return "goforward.10"
+            case .autoplayVideo: return "play.rectangle"
+            case .autoplayLive: return "livephoto"
+            case .carousel: return "play.rectangle.on.rectangle"
+            case .carouselSource: return "square.stack"
+            case .carouselPick: return "target"
+            case .carouselSlide: return "timer"
+            case .carouselIdle: return "moon.zzz"
+            case .carouselLandscape: return "aspectratio"
+            case .carouselFit: return "arrow.up.left.and.arrow.down.right"
+            case .prefetch: return "arrow.down.circle"
+            case .clearCache: return "trash"
+            case .server: return "server.rack"
+            case .account: return "person.crop.circle"
+            case .switchAccount: return "arrow.triangle.2.circlepath"
+            case .signOut: return "rectangle.portrait.and.arrow.right"
+            case .version: return "info.circle"
+            case .build: return "hammer"
+            }
+        }
+
         /// Select opens a layer of choices instead of flipping the value.
         var isChoice: Bool {
             switch self {
-            case .columns, .blur, .counter, .seek, .carouselIdle, .carouselSource,
-                 .carouselPick, .carouselFit:
+            case .columns, .blur, .counter, .seek, .carouselSlide, .carouselIdle,
+                 .carouselSource, .carouselPick, .carouselFit:
                 return true
             default: return false
             }
@@ -145,10 +195,19 @@ struct SettingsScreen: View {
     ///
     /// 具体对象 only exists while 来源 names an object: a row that opens an empty
     /// list is a row that lies, and 全部/收藏/视频/实况 have no object to name.
+    ///
+    /// The group keeps its name 轮播 — every other screen and every comment in
+    /// this app sends a person to 设置 → 轮播 → …, and renaming the section would
+    /// make the slideshow's own empty state point at a heading that no longer
+    /// exists. The interval row is therefore 幻灯片时长 and not just 时长: it says
+    /// which clock it sets, and it cannot be mistaken for 闲置进入 two rows down.
+    ///
+    /// It sits after the pair that picks the photographs and before 闲置进入, so
+    /// the three rows that answer "how long" are together.
     private var groups: [(title: String, rows: [Row])] {
         var carousel: [Row] = [.carousel, .carouselSource]
         if settings.carouselSource.needsPick { carousel.append(.carouselPick) }
-        carousel += [.carouselIdle, .carouselLandscape, .carouselFit]
+        carousel += [.carouselSlide, .carouselIdle, .carouselLandscape, .carouselFit]
         return [
             ("外观", [.columns, .immersive, .blur]),
             ("浏览", [.counter, .seek]),
@@ -167,35 +226,24 @@ struct SettingsScreen: View {
     var body: some View {
         ZStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 0) {
                     Text("设置")
                         .font(TVTheme.listTitle)
                         .padding(.top, TVTheme.topPadding)
+                        .padding(.leading, 22)
+                        // A little wider than the gap under a group heading: the
+                        // title is the section's name, not a label on the first
+                        // group, and at 26 the two read as one block.
+                        .padding(.bottom, 34)
 
                     ForEach(groups, id: \.title) { group in
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(group.title)
-                                .font(TVTheme.meta)
-                                .foregroundStyle(.secondary)
-
-                            VStack(spacing: 0) {
-                                ForEach(Array(group.rows.enumerated()), id: \.element) { index, row in
-                                    if index > 0 {
-                                        Rectangle()
-                                            .fill(.white.opacity(0.08))
-                                            .frame(height: 1)
-                                            .padding(.horizontal, 20)
-                                    }
-                                    rowView(row)
-                                }
-                            }
-                            .padding(.vertical, 8)
-                            .kinoGlass(TVTheme.rCard)
-                        }
+                        groupView(group)
                     }
                 }
-                // A full-width row on a 1648pt content width leaves a person
-                // looking from the label at one edge to its value at the other.
+                // A row on a 1648pt canvas leaves a person looking from a title at
+                // one edge to its value at the other. 1040 is the widest column
+                // that still reads as one line; the gutter is what takes it off
+                // the window edge, and the system list has the same margin.
                 .frame(maxWidth: 1040, alignment: .leading)
                 .padding(.horizontal, TVTheme.gutter)
                 .padding(.bottom, 60)
@@ -245,22 +293,77 @@ struct SettingsScreen: View {
         }
     }
 
+    // MARK: - One group
+
+    /// A heading and its rows, with hairlines between the rows and nothing else.
+    ///
+    /// The heading is `small` and secondary on purpose: it names the group, it is
+    /// not something to read from the sofa, and a heading set near the size of
+    /// the rows it covers makes two competing columns of text. The 14pt gap under
+    /// it is the smallest one that clears the focused row's platter — `.card`
+    /// grows it a few points past the row's own frame, and a heading has
+    /// descenders.
+    private func groupView(_ group: (title: String, rows: [Row])) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(group.title)
+                // Semibold at `small` rather than one step up the scale: a
+                // heading at the row's size competes with the rows, and this one
+                // has to survive three metres next to a 29pt title. Weight is the
+                // cheap half of that legibility — it sharpens the letterforms
+                // without growing the line.
+                .font(TVTheme.small.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 22)
+                .padding(.bottom, 14)
+
+            ForEach(Array(group.rows.enumerated()), id: \.element) { index, row in
+                if index > 0 { separator }
+                rowView(row)
+            }
+        }
+        // Space, not a card, is what separates groups: the group has to read as
+        // one run of the same kind of thing without becoming a box again. 46 is
+        // what makes the heading visibly nearer the rows under it than the group
+        // above it — at 34 the two gaps measured the same on screen, and a
+        // heading that floats between two groups names neither.
+        .padding(.bottom, 46)
+    }
+
+    /// Only ever drawn inside a group. Between groups the space and the heading
+    /// say it; a line there would draw the box this screen just got rid of.
+    private var separator: some View {
+        Rectangle()
+            .fill(.white.opacity(0.08))
+            .frame(height: 1)
+            .padding(.horizontal, 22)
+    }
+
     // MARK: - One row
 
     @ViewBuilder
     private func rowView(_ row: Row) -> some View {
         if row.isReadOnly {
-            // Not a button on purpose: see `Row.isReadOnly`.
-            rowLabel(row)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 14)
+            // A button with the focus taken out of it, not a bare label. The
+            // `.card` style is what draws a row's plate, and a readonly row drawn
+            // as plain text sat in a column of plates as if it had fallen out of
+            // the list — 服务器地址 and 账号 are rows in the system's settings app
+            // too; only the highlight is missing. `.focusable(false)` is what
+            // keeps it out of the focus chain: `.disabled` draws no plate at all,
+            // which is the one thing this row must not lose.
+            Button {} label: {
+                rowLabel(row)
+            }
+            .buttonStyle(.card)
+            .focusable(false)
         } else {
             Button {
                 activate(row)
             } label: {
                 rowLabel(row)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 14)
+                    // The whole width is the target, not the letters on it: on a
+                    // remote, a press lands wherever the highlight is, and a row
+                    // that highlights full width but only reacts in the middle is
+                    // a dead strip at both ends.
                     .contentShape(.rect)
             }
             .buttonStyle(.card)
@@ -270,9 +373,12 @@ struct SettingsScreen: View {
     }
 
     private func rowLabel(_ row: Row) -> some View {
-        HStack(spacing: 20) {
-            Text(row.title).font(TVTheme.body)
-            Spacer(minLength: 12)
+        HStack(spacing: 22) {
+            symbolTile(row)
+            Text(row.title)
+                .font(TVTheme.body)
+                .lineLimit(1)
+            Spacer(minLength: 16)
             Text(value(row))
                 .font(TVTheme.meta)
                 .foregroundStyle(.secondary)
@@ -281,11 +387,29 @@ struct SettingsScreen: View {
             // than flipping what is already shown.
             if row.opensScreen {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }
         }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The glyph in front of the title, in a rounded square of its own.
+    ///
+    /// Neutral rather than coloured. The system's settings app tints this tile
+    /// per section, but this app has one colour — white on a dark canvas — and a
+    /// tile that invented three others would be the only new colours on the
+    /// screen (see `TVTheme`). The tile's job here is to give the row a left edge
+    /// the eye can run down, and a wash of white does that without promising a
+    /// colour code.
+    private func symbolTile(_ row: Row) -> some View {
+        Image(systemName: row.symbol)
+            .font(.system(size: 22, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.92))
+            .frame(width: 46, height: 46)
+            .background(.white.opacity(0.14), in: .rect(cornerRadius: TVTheme.rCard))
     }
 
     /// What the row says it is set to. Every value here comes from the model, so
@@ -300,6 +424,7 @@ struct SettingsScreen: View {
         case .autoplayVideo: return Self.onOff(settings.autoplayVideo)
         case .autoplayLive: return Self.onOff(settings.autoplayLive)
         case .carousel: return Self.onOff(settings.carouselEnabled)
+        case .carouselSlide: return "\(settings.carouselSlideSeconds) 秒"
         case .carouselIdle: return "\(settings.carouselIdleMinutes) 分钟"
         case .carouselSource: return settings.carouselSource.title
         case .carouselPick: return pickTitle
@@ -347,9 +472,10 @@ struct SettingsScreen: View {
 
     private func activate(_ row: Row) {
         switch row {
-        case .columns, .blur, .counter, .seek, .carouselIdle, .carouselSource,
-             .carouselPick, .carouselFit:
+        case .columns, .blur, .counter, .seek, .carouselSlide, .carouselIdle,
+             .carouselSource, .carouselPick, .carouselFit:
             choosing = row
+            barBlocked = true
             // Asked for in the pass after the layer exists: a request made in the
             // same update that creates it is dropped by the focus engine. The same
             // race, and the same fix, as the viewer's bar.
@@ -408,6 +534,8 @@ struct SettingsScreen: View {
             return AppSettings.CounterMode.allCases.map { Option(id: $0.rawValue, title: $0.title) }
         case .seek:
             return AppSettings.seekChoices.map { Option(id: "\($0)", title: "\($0) 秒") }
+        case .carouselSlide:
+            return AppSettings.slideChoices.map { Option(id: "\($0)", title: "\($0) 秒") }
         case .carouselIdle:
             return AppSettings.idleChoices.map { Option(id: "\($0)", title: "\($0) 分钟") }
         case .carouselSource:
@@ -428,6 +556,7 @@ struct SettingsScreen: View {
         case .blur: return settings.blurStrength.rawValue
         case .counter: return settings.counterMode.rawValue
         case .seek: return "\(settings.seekStep)"
+        case .carouselSlide: return "\(settings.carouselSlideSeconds)"
         case .carouselIdle: return "\(settings.carouselIdleMinutes)"
         case .carouselSource: return settings.carouselSource.rawValue
         case .carouselPick: return settings.carouselPick?.id ?? ""
@@ -442,6 +571,7 @@ struct SettingsScreen: View {
         case .blur: settings.blurStrength = AppSettings.BlurStrength(rawValue: id) ?? settings.blurStrength
         case .counter: settings.counterMode = AppSettings.CounterMode(rawValue: id) ?? settings.counterMode
         case .seek: settings.seekStep = Int(id) ?? settings.seekStep
+        case .carouselSlide: settings.carouselSlideSeconds = Int(id) ?? settings.carouselSlideSeconds
         case .carouselIdle: settings.carouselIdleMinutes = Int(id) ?? settings.carouselIdleMinutes
         case .carouselSource: switchSource(to: CarouselSourceKind(rawValue: id))
         case .carouselPick: applyPick(id)
@@ -464,6 +594,7 @@ struct SettingsScreen: View {
         }
         if kind.needsPick && settings.carouselPick == nil {
             choosing = .carouselPick
+            barBlocked = true
         }
     }
 
@@ -510,17 +641,35 @@ struct SettingsScreen: View {
 
     // MARK: - The layer
 
+    /// One column of the panel's inside. Fixed, so a two-character mode and a
+    /// twelve-character album name open the same sized panel instead of two
+    /// differently shaped popovers on the same screen.
+    private static let panelWidth: CGFloat = 400
+
+    /// Room for the focus platter on all four sides: `.card` draws it outside the
+    /// row's own frame, and a panel padded to the text would have it spill over
+    /// the glass edge on the first and last row.
+    private static let platterRoom: CGFloat = 40
+
+    /// The panel over the list: a sheet of glass with the row's name on it, not a
+    /// dialog. It keeps the same interaction the screen always had — one column,
+    /// the current value checked, Menu gets out — but it is drawn the way tvOS
+    /// draws a list of answers: heading small and secondary in the corner,
+    /// options as full-width rows that light up, and nothing centred, because a
+    /// centred heading with centred text under it is a web modal.
     private var choiceLayer: some View {
         ZStack {
-            // Eats presses that land beside the card, so nothing underneath reacts.
+            // Eats presses that land beside the panel, so nothing underneath reacts.
             Color.black.opacity(0.55)
                 .ignoresSafeArea()
                 .onTapGesture(perform: closeChoices)
 
-            VStack(spacing: 26) {
+            VStack(alignment: .leading, spacing: 14) {
                 if let choosing {
                     Text(choosing.title)
-                        .font(TVTheme.title)
+                        .font(TVTheme.small)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 20)
 
                     if choosing == .carouselPick {
                         pickChoices
@@ -529,18 +678,17 @@ struct SettingsScreen: View {
                     }
                 }
             }
-            // Room for the focus platter, which the card style draws outside the
-            // button's own frame and would otherwise spill over the glass edge.
-            .padding(.horizontal, 48)
-            .padding(.vertical, 36)
+            .frame(width: Self.panelWidth)
+            .padding(.horizontal, Self.platterRoom)
+            .padding(.vertical, 34)
             .kinoGlass(TVTheme.rWindow)
         }
         .onExitCommand(perform: closeChoices)
     }
 
-    /// The fixed rows: a handful of chips, all of them drawn at once.
+    /// The fixed rows: a handful of options, all of them drawn at once.
     private func choiceList(_ row: Row) -> some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 6) {
             ForEach(options(row)) { option in
                 Button {
                     apply(row, option.id)
@@ -558,29 +706,34 @@ struct SettingsScreen: View {
         }
     }
 
+    /// One option. The checkmark is always laid out and only drawn on the value in
+    /// force, so nothing shifts sideways as the panel opens — and so the eye has
+    /// one column of checks to scan instead of hunting for which row has one.
     private func choiceLabel(_ title: String, current: Bool,
                              trailing: String? = nil) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             Text(title)
                 .font(TVTheme.body.weight(.semibold))
                 .lineLimit(1)
-            Spacer(minLength: 0)
+                .truncationMode(.tail)
+            Spacer(minLength: 12)
             if let trailing {
                 Text(trailing)
                     .font(TVTheme.meta)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
-            if current {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 20, weight: .semibold))
-            }
+            Image(systemName: "checkmark")
+                .font(.system(size: 20, weight: .semibold))
+                .opacity(current ? 1 : 0)
         }
-        .padding(.horizontal, 16)
-        .frame(width: 340, height: 62, alignment: .leading)
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
     }
 
     /// 具体对象: 22 scenes, 55 people, 72 albums. A scrolling list rather than the
-    /// fixed stack, because a layer taller than the screen is not a choice.
+    /// fixed stack, because a panel taller than the screen is not a choice.
     @ViewBuilder
     private var pickChoices: some View {
         switch pickLoad {
@@ -591,7 +744,7 @@ struct SettingsScreen: View {
                     .font(TVTheme.meta)
                     .foregroundStyle(.secondary)
             }
-            .frame(width: 340, height: 140)
+            .frame(maxWidth: .infinity, minHeight: 150)
 
         case .failed:
             VStack(spacing: 18) {
@@ -603,11 +756,12 @@ struct SettingsScreen: View {
                 } label: {
                     Text("重试")
                         .font(TVTheme.body.weight(.semibold))
-                        .frame(width: 340, height: 62)
+                        .frame(maxWidth: .infinity, minHeight: 62)
                 }
                 .buttonStyle(.card)
                 .focused($choiceFocus, equals: Self.retryFocus)
             }
+            .frame(maxWidth: .infinity)
 
         case .loaded:
             if picks.isEmpty {
@@ -619,10 +773,10 @@ struct SettingsScreen: View {
                         .font(TVTheme.meta)
                         .foregroundStyle(.tertiary)
                 }
-                .frame(width: 340, height: 160)
+                .frame(maxWidth: .infinity, minHeight: 170)
             } else {
                 ScrollView {
-                    VStack(spacing: 12) {
+                    VStack(spacing: 6) {
                         ForEach(picks) { pick in
                             Button {
                                 settings.carouselPick = pick
@@ -636,11 +790,11 @@ struct SettingsScreen: View {
                             .focused($choiceFocus, equals: pick.id)
                         }
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 4)
                 }
-                // Five rows and a sliver of the sixth: the list has to read as
+                // Six rows and a sliver of the seventh: the list has to read as
                 // scrollable, and the card style's platter needs the sides.
-                .frame(width: 380, height: 420)
+                .frame(height: 420)
             }
         }
     }
@@ -649,6 +803,7 @@ struct SettingsScreen: View {
         guard let row = choosing else { return }
         choiceFocus = nil
         choosing = nil
+        barBlocked = false
         notice = nil
         // The list was disabled while the layer was up, so focus does not come
         // back on its own; without this the highlight is on nothing and the remote
