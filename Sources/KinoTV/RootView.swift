@@ -9,13 +9,21 @@ struct RootView: View {
     /// end is the opened screen's business, not this one's.
     @State private var viewer: ViewerRequest?
     @State private var relay = FocusRelay()
+    /// Which photograph is behind everything. Written by the grids' highlights,
+    /// read by `AmbientBackdrop`, owned here because the backdrop has to outlive
+    /// every screen that could tell it something.
+    @State private var ambience = FocusAmbience()
     /// Set by 设置 → 账户 → 退出登录. The library is taken off screen and the
     /// sign-in screen drawn in its place; see `signOut`.
     @State private var signingOut = false
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            // The canvas is the focused photograph, washed out. Everything the
+            // tabs draw sits on top of it and lets it show through, and a
+            // screen that has not focused a picture yet gets the gradient rather
+            // than a black frame.
+            AmbientBackdrop()
 
             // Nothing behind the viewer may answer a press. While a photograph
             // is open the library is covered, so a highlight that wandered
@@ -49,6 +57,10 @@ struct RootView: View {
                 .zIndex(10)
             }
         }
+        // One instance for the window: a grid writes it, a viewer falling back to
+        // it and the backdrop under both read it, and it must not be rebuilt
+        // whenever a screen is.
+        .environment(ambience)
         .onChange(of: store.phase) { _, phase in
             // Signing in again is what takes the sign-in screen away: `SignInView`
             // hands the new client to the store, and the store leaves `.ready` on
@@ -56,6 +68,10 @@ struct RootView: View {
             // 重试 button — better than sitting on a sign-in form that has already
             // worked.
             if phase != .ready { signingOut = false }
+            // The backdrop needs a session to fetch its renditions with, and the
+            // store is what holds one. Signing out takes it away; signing in
+            // again hands over a new one.
+            ambience.client = store.client
         }
         .task {
             #if DEBUG
@@ -70,6 +86,7 @@ struct RootView: View {
             }
             #endif
             await store.start()
+            ambience.client = store.client
             #if DEBUG
             // The same verification aid `AppModel` has on the Mac: open the
             // newest day's first photograph so the viewer can be looked at

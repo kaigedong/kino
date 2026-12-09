@@ -139,6 +139,10 @@ struct PhotoGrid: View {
     /// photographs under it line up column for column.
     @Environment(AppSettings.self) private var settings
     @Environment(FocusRelay.self) private var relay
+    /// Read from the environment rather than built here: every grid in the app
+    /// reports into the one the window owns, so the backdrop behind the timeline
+    /// and the one behind an album are the same layer.
+    @Environment(FocusAmbience.self) private var ambience
     @FocusState private var focus: Int?
     /// The position this grid last put the highlight on. A delete shrinks the
     /// list under the highlight and the view it sat on goes with the
@@ -195,6 +199,13 @@ struct PhotoGrid: View {
         .onChange(of: focus) { _, now in
             if let now { highlighted = now }
             prefetchOriginal(at: now)
+            // The photograph under the highlight is the one the window's
+            // backdrop is made from. A grid never reports the highlight leaving
+            // it: the last photograph stays behind everything until another
+            // grid, or another tile of this one, says otherwise.
+            if let now, photos.indices.contains(now) {
+                ambience.focus(photos[now])
+            }
         }
         .onChange(of: photos.count) { before, now in
             restoreFocus()
