@@ -213,6 +213,7 @@ struct LibraryTabs: View {
         }
         .fullScreenCover(isPresented: $carousel) {
             CarouselScreen(deck: CarouselDeck(store: store,
+                                              source: settings.carouselSource,
                                               prefersLandscape: settings.carouselPrefersLandscape),
                            client: client) {
                 carousel = false

@@ -115,6 +115,12 @@ final class AppSettings {
         didSet { defaults.set(carouselIdleMinutes, forKey: Key.carouselIdleMinutes) }
     }
 
+    /// Which pool the slideshow draws from. 全部 stays the day-by-day walk of
+    /// the timeline; the other three fetch one run and sample it.
+    var carouselSource: CarouselSource {
+        didSet { defaults.set(carouselSource.rawValue, forKey: Key.carouselSource) }
+    }
+
     var carouselPrefersLandscape: Bool {
         didSet { defaults.set(carouselPrefersLandscape, forKey: Key.carouselPrefersLandscape) }
     }
@@ -150,6 +156,7 @@ final class AppSettings {
         static let autoplayLive = "settings.autoplayLive"
         static let carouselEnabled = "settings.carousel"
         static let carouselIdleMinutes = "settings.carouselIdle"
+        static let carouselSource = "settings.carouselSource"
         static let carouselPrefersLandscape = "settings.carouselLandscape"
         static let carouselFit = "settings.carouselFit"
         static let immersiveBackdrop = "settings.immersive"
@@ -180,6 +187,8 @@ final class AppSettings {
         carouselEnabled = (defaults.object(forKey: Key.carouselEnabled) as? Bool) ?? true
         carouselIdleMinutes = Self.nearest(defaults.object(forKey: Key.carouselIdleMinutes) as? Int,
                                            in: Self.idleChoices, fallback: 5)
+        carouselSource = (defaults.string(forKey: Key.carouselSource)
+                            .flatMap(CarouselSource.init(rawValue:))) ?? .all
         carouselPrefersLandscape =
             (defaults.object(forKey: Key.carouselPrefersLandscape) as? Bool) ?? true
         carouselFit = (defaults.string(forKey: Key.carouselFit)

@@ -59,6 +59,7 @@ struct SettingsScreen: View {
         case autoplayLive
         case carousel
         case carouselIdle
+        case carouselSource
         case carouselLandscape
         case carouselFit
         case prefetch
@@ -80,6 +81,7 @@ struct SettingsScreen: View {
             case .autoplayLive: return "实况照片自动播放"
             case .carousel: return "轮播"
             case .carouselIdle: return "闲置进入"
+            case .carouselSource: return "来源"
             case .carouselLandscape: return "优先横图"
             case .carouselFit: return "画面"
             case .prefetch: return "原图预热"
@@ -95,7 +97,7 @@ struct SettingsScreen: View {
         /// Select opens a layer of choices instead of flipping the value.
         var isChoice: Bool {
             switch self {
-            case .columns, .blur, .counter, .seek, .carouselIdle, .carouselFit: return true
+            case .columns, .blur, .counter, .seek, .carouselIdle, .carouselSource, .carouselFit: return true
             default: return false
             }
         }
@@ -114,7 +116,7 @@ struct SettingsScreen: View {
         ("外观", [.columns, .immersive, .blur]),
         ("浏览", [.counter, .seek]),
         ("播放", [.autoplayVideo, .autoplayLive]),
-        ("轮播", [.carousel, .carouselIdle, .carouselLandscape, .carouselFit]),
+        ("轮播", [.carousel, .carouselSource, .carouselIdle, .carouselLandscape, .carouselFit]),
         ("加载", [.prefetch, .clearCache]),
         ("账户", [.server, .account, .signOut]),
         // 服务器 lives in 账户, where a person looking for the address looks. Said
@@ -242,6 +244,7 @@ struct SettingsScreen: View {
         case .autoplayLive: return Self.onOff(settings.autoplayLive)
         case .carousel: return Self.onOff(settings.carouselEnabled)
         case .carouselIdle: return "\(settings.carouselIdleMinutes) 分钟"
+        case .carouselSource: return settings.carouselSource.title
         case .carouselLandscape: return Self.onOff(settings.carouselPrefersLandscape)
         case .carouselFit: return settings.carouselFit.title
         case .prefetch: return Self.onOff(settings.prefetchOriginals)
@@ -265,7 +268,7 @@ struct SettingsScreen: View {
 
     private func activate(_ row: Row) {
         switch row {
-        case .columns, .blur, .counter, .seek, .carouselIdle, .carouselFit:
+        case .columns, .blur, .counter, .seek, .carouselIdle, .carouselSource, .carouselFit:
             choosing = row
             // Asked for in the pass after the layer exists: a request made in the
             // same update that creates it is dropped by the focus engine. The same
@@ -324,6 +327,8 @@ struct SettingsScreen: View {
             return AppSettings.seekChoices.map { Option(id: "\($0)", title: "\($0) 秒") }
         case .carouselIdle:
             return AppSettings.idleChoices.map { Option(id: "\($0)", title: "\($0) 分钟") }
+        case .carouselSource:
+            return CarouselSource.allCases.map { Option(id: $0.rawValue, title: $0.title) }
         case .carouselFit:
             return AppSettings.CarouselFit.allCases.map { Option(id: $0.rawValue, title: $0.title) }
         default:
@@ -339,6 +344,7 @@ struct SettingsScreen: View {
         case .counter: return settings.counterMode.rawValue
         case .seek: return "\(settings.seekStep)"
         case .carouselIdle: return "\(settings.carouselIdleMinutes)"
+        case .carouselSource: return settings.carouselSource.rawValue
         case .carouselFit: return settings.carouselFit.rawValue
         default: return ""
         }
@@ -351,6 +357,7 @@ struct SettingsScreen: View {
         case .counter: settings.counterMode = AppSettings.CounterMode(rawValue: id) ?? settings.counterMode
         case .seek: settings.seekStep = Int(id) ?? settings.seekStep
         case .carouselIdle: settings.carouselIdleMinutes = Int(id) ?? settings.carouselIdleMinutes
+        case .carouselSource: settings.carouselSource = CarouselSource(rawValue: id) ?? settings.carouselSource
         case .carouselFit: settings.carouselFit = AppSettings.CarouselFit(rawValue: id) ?? settings.carouselFit
         default: break
         }
