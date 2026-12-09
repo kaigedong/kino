@@ -17,6 +17,16 @@ final class FocusAmbience {
 
     var photo: Photo?
 
+    /// True while the screen showing is a page to read rather than a wall of
+    /// pictures, which is 设置 and nothing else.
+    ///
+    /// The backdrop stops drawing the photograph under that tab. 设置 is where a
+    /// person reads values, and a page of rows tinted with whichever picture the
+    /// highlight last touched reads as a dirty screen rather than as a photograph
+    /// continuing past its frame. The photograph is kept, not dropped: closing
+    /// 设置 puts the same colour back without a reload.
+    var suppressed = false
+
     /// What to fetch renditions with. `RootView` writes it once the library is
     /// ready — the backdrop cannot be handed a client at init time because the
     /// session is what the store is still fetching then.
@@ -167,10 +177,17 @@ struct AmbientBackdrop: View {
 
     private var source: Photo? { photo ?? ambience.photo }
 
+    /// A viewer hands this view its own photograph, and a viewer is never a page
+    /// to read — so the suppression only reaches the app-wide backdrop, the one
+    /// that follows `FocusAmbience`.
+    private var suppressed: Bool { photo == nil && ambience.suppressed }
+
     /// What the backdrop should be showing, or nil when it should not be showing
-    /// anything (设置 → 外观 → 沉浸背景 is off, or there is no photograph yet).
+    /// anything (设置 → 外观 → 沉浸背景 is off, 设置 is on screen, or there is no
+    /// photograph yet).
     private var wanted: (key: String, path: String, radius: Double)? {
-        guard settings.immersiveBackdrop,
+        guard !suppressed,
+              settings.immersiveBackdrop,
               let source, let client = ambience.client else { return nil }
         // The `m` rendition: sharp enough that a radius-30 blur is a colour and
         // not a mosaic, and small enough that it arrives in one LAN round trip.
@@ -204,9 +221,7 @@ struct AmbientBackdrop: View {
             // Behind the picture, and what a person sees before the first one is
             // focused. Not black: an empty backdrop that is the same colour as a
             // failed picture is a screen that looks broken.
-            LinearGradient(colors: [Color(red: 0.07, green: 0.09, blue: 0.12),
-                                    Color(red: 0.13, green: 0.16, blue: 0.21)],
-                           startPoint: .top, endPoint: .bottom)
+            neutral
 
             if let shown {
                 // The picture rides in an overlay on a clear rectangle rather
@@ -237,9 +252,24 @@ struct AmbientBackdrop: View {
                     // a cut.
                     .id(shownKey)
                     .transition(.opacity)
+                    // Faded rather than removed: `shown` is still the rendering
+                    // for the photograph the grid is on, so coming back from
+                    // 设置 is the same image fading in again, not a refetch.
+                    .opacity(suppressed ? 0 : 1)
             }
         }
         .animation(Self.crossfade, value: shownKey)
+        .animation(Self.crossfade, value: suppressed)
+    }
+
+    /// The underneath, on its own: 设置 gets this and nothing else, so the page
+    /// keeps one colour no matter which photograph was focused last. #1A1F27 at
+    /// its middle, the same deep blue-grey the gradient has always been — not
+    /// black, which is the one colour this app's canvas deliberately is not.
+    private var neutral: some View {
+        LinearGradient(colors: [Color(red: 0.07, green: 0.09, blue: 0.12),
+                                Color(red: 0.13, green: 0.16, blue: 0.21)],
+                       startPoint: .top, endPoint: .bottom)
     }
 
     private func load() async {

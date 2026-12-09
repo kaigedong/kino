@@ -115,6 +115,7 @@ struct LibraryTabs: View {
     @Environment(TimelineStore.self) private var store
     @Environment(FocusRelay.self) private var relay
     @Environment(AppSettings.self) private var settings
+    @Environment(FocusAmbience.self) private var ambience
     @State private var selection: TVTab = Self.startingTab
     @State private var carousel = false
     /// Last time a remote button was seen. The slideshow enters after five
@@ -220,10 +221,15 @@ struct LibraryTabs: View {
             // the screen looked frozen.
             pop()
         }
-        .onChange(of: selection) { _, _ in
+        .onChange(of: selection, initial: true) { _, tab in
             // Changing sections is leaving the drill-down, not carrying it into
             // the next tab.
             route = nil
+            // 设置 is the one tab a person reads instead of looking at pictures,
+            // so the backdrop goes neutral there and back to the focused
+            // photograph on every other tab. `initial` because the tab the app
+            // launches on can already be 设置 (`KINO_TAB=settings`).
+            ambience.suppressed = tab == .settings
         }
         .task {
             while !Task.isCancelled {
