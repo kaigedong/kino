@@ -21,9 +21,9 @@ enum DebugSession {
 
     static var injected: FnOSClient? {
         let env = ProcessInfo.processInfo.environment
-        guard let cookie = env["KINO_COOKIE"], !cookie.isEmpty else { return nil }
-        let base = env["KINO_BASE"] ?? "https://10.147.20.x:5667"
-        guard let url = URL(string: base), url.host != nil else { return nil }
+        guard let cookie = env["KINO_COOKIE"], !cookie.isEmpty,
+              let base = env["KINO_BASE"], !base.isEmpty,
+              let url = URL(string: base), url.host != nil else { return nil }
         return FnOSClient(base: url, cookie: cookie)
     }
 

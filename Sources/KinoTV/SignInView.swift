@@ -141,7 +141,7 @@ struct SignInView: View {
     }
 
     #if DEBUG
-    /// Verification aid, simulator build only: `KINO_SWITCH_FORM="10.147.20.x|5668|you|pw"`
+    /// Verification aid, simulator build only: `KINO_SWITCH_FORM="<host>|<port>|<account>|<password>"`
     /// fills the form the way a person with a keyboard would. The automation
     /// runner cannot type into a tvOS text field — the on-screen keyboard is a
     /// focus grid, and there is no key event to send — so a scripted run that has
