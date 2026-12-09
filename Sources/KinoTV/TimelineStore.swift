@@ -10,17 +10,10 @@ struct DayGroup: Identifiable {
     init(_ day: TimelineDay) {
         self.day = day
         self.id = day.id
-        self.title = day.date.map(Self.header.string(from:)) ?? "\(day.month)月\(day.day)日"
+        // The same words a day heading uses, from the one place that has them:
+        // the viewer's own line says `12月6日 周日` because the heading does.
+        self.title = DayLabel.text(day, withMonth: true)
     }
-
-    /// `12月6日 周日`. The library is read in Chinese everywhere else in this
-    /// app, so the weekday comes from the same locale rather than the device's.
-    private static let header: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEE"
-        return f
-    }()
 }
 
 /// A month and the days inside it. The server hands back a flat list of days;
@@ -47,7 +40,6 @@ final class TimelineStore {
     private(set) var phase: Phase = .signedOut
     private(set) var months: [MonthSection] = []
     private(set) var client: FnOSClient?
-    private(set) var serverLabel = ""
     private(set) var dayCount = 0
     /// Bumped on every reload and every refresh. A day that is already on screen
     /// watches it and re-fetches, which is how a deleted photograph actually
@@ -163,7 +155,6 @@ final class TimelineStore {
     /// so mounted lists fetch the new account's photographs, `phase` left alone.
     func adopt(_ client: FnOSClient, keepingScreen: Bool = false) async {
         self.client = client
-        serverLabel = client.base.host ?? client.base.absoluteString
         // The media types the last server reported are not this one's, and the
         // filter rail must not offer a row the new library has none of.
         knownTypes = nil

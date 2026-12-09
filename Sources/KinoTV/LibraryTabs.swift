@@ -26,8 +26,7 @@ struct ViewerRequest: Identifiable {
     }
 }
 
-/// One drilled-in screen: an album, a person, one AI category, one media type,
-/// or the favourites.
+/// One drilled-in screen: an album, a person, one AI category, one media type.
 ///
 /// The route is owned by the tab bar rather than by the tab that opened it, and
 /// that is the whole fix for "I cannot get back out". Menu is answered by the
@@ -36,8 +35,6 @@ struct ViewerRequest: Identifiable {
 /// bar is the *only* thing that can answer. A route kept inside the tab could
 /// never be closed from there.
 enum TVRoute: Equatable {
-    case favorites
-    case mediaType(token: String, title: String)
     case album(Album)
     case person(Person)
     case scene(SmartCategory)
@@ -47,8 +44,6 @@ enum TVRoute: Equatable {
     /// buttons, so closing can hand the highlight back to it.
     var originKey: String {
         switch self {
-        case .favorites: return "shortcut:favorites"
-        case let .mediaType(token, _): return "shortcut:\(token)"
         case let .album(album): return "album\(album.albumId)"
         case let .person(person): return "person\(person.id)"
         case let .scene(scene): return "scene\(scene.id)"
@@ -160,7 +155,7 @@ struct LibraryTabs: View {
     var body: some View {
         TabView(selection: $selection) {
             PhotosTab(client: client, months: months, dayCount: dayCount,
-                      route: $route, pop: pop, onOpen: onOpen,
+                      onOpen: onOpen,
                       // 轮播 开/关. Off takes the entry away as well as the idle
                       // entry: the blue 轮播 chip row is a shortcut to a switched
                       // off feature, and a control that opens something the person
@@ -280,9 +275,6 @@ private struct PhotosTab: View {
     let client: FnOSClient
     let months: [MonthSection]
     let dayCount: Int
-    /// The pushed screen, owned by the tab bar.
-    @Binding var route: TVRoute?
-    let pop: () -> Void
     let onOpen: (ViewerRequest) -> Void
     /// False while 设置 → 轮播 → 轮播 is off: no idle entry, no header entry.
     let showsCarousel: Bool
@@ -290,95 +282,31 @@ private struct PhotosTab: View {
 
     @Environment(TimelineStore.self) private var store
 
-    /// Only this tab's routes are this tab's business; a route pushed by another
-    /// tab leaves the timeline on screen.
-    private var showingDetail: Bool {
-        switch route {
-        case .favorites, .mediaType: return true
-        default: return false
-        }
-    }
-
     var body: some View {
-        ScreenDeck(isShowingDetail: showingDetail, onBack: pop) {
-            TimelineScreen(
-                months: months,
-                client: client,
-                dayCount: dayCount,
-                trailing: showsCarousel
-                    ? AnyView(HeaderButton(symbol: "play.rectangle.on.rectangle", label: "轮播",
-                                           key: "shortcut:carousel", action: onCarousel))
-                    : nil,
-                onOpen: { photos, index, day in
-                    // A walker, not a captured day: the viewer slides from one
-                    // day into the next and has to remember where it is.
-                    let walker = DayWalker(day: day, store: store)
-                    onOpen(ViewerRequest(photos: photos, index: index, label: day.title,
-                                         origin: TimelineScreen.group(for: day),
-                                         extend: { direction in await walker.step(direction) }))
-                },
-                onOpenRun: { photos, index in
-                    // A narrowed run has no day to walk into: every day it holds
-                    // came back in one request, so the run is its own page list
-                    // and the viewer slides through all of it.
-                    onOpen(ViewerRequest(photos: photos, index: index, label: nil,
-                                         origin: TimelineScreen.narrowedGroup))
-                }
-            )
-        } detail: {
-            switch route {
-            case .favorites:
-                FavoritesScreen(client: client, pop: pop, onOpen: onOpen)
-            case let .mediaType(token, title):
-                MediaTypeScreen(title: title, token: token, client: client,
-                                group: "media:\(token)",
-                                onOpen: { list, index in
-                                    onOpen(ViewerRequest(photos: list, index: index, label: nil,
-                                                         origin: "media:\(token)"))
-                                },
-                                onBack: pop)
-            default:
-                EmptyView()
-            }
-        }
-    }
-}
-
-private struct FavoritesScreen: View {
-    let client: FnOSClient
-    let pop: () -> Void
-    let onOpen: (ViewerRequest) -> Void
-    @State private var photos: [Photo] = []
-    @State private var loaded = false
-
-    /// A write in the viewer refreshes the library instead of reloading it, so
-    /// this list has to notice the refresh: without `generation` in the id, a
-    /// photograph taken out of 收藏 in the viewer stayed in the list behind it.
-    @Environment(TimelineStore.self) private var store
-
-    private static let group = "favorites"
-
-    var body: some View {
-        PhotoListScreen(
-            title: "收藏",
-            subtitle: photos.isEmpty ? nil : "\(photos.count) 张",
-            photos: photos,
+        TimelineScreen(
+            months: months,
             client: client,
-            group: Self.group,
-            onOpen: { list, index in
-                onOpen(ViewerRequest(photos: list, index: index, label: nil,
-                                     origin: Self.group))
+            dayCount: dayCount,
+            trailing: showsCarousel
+                ? AnyView(HeaderButton(symbol: "play.rectangle.on.rectangle", label: "轮播",
+                                       key: "shortcut:carousel", action: onCarousel))
+                : nil,
+            onOpen: { photos, index, day in
+                // A walker, not a captured day: the viewer slides from one
+                // day into the next and has to remember where it is.
+                let walker = DayWalker(day: day, store: store)
+                onOpen(ViewerRequest(photos: photos, index: index, label: day.title,
+                                     origin: TimelineScreen.group(for: day),
+                                     extend: { direction in await walker.step(direction) }))
             },
-            loading: !loaded,
-            emptyText: "还没有收藏的照片",
-            onBack: pop
-        )
-        .task(id: store.generation) {
-            if let page = try? await client.gallery(limit: 500, favoritesOnly: true) {
-                photos = page.list ?? []
+            onOpenRun: { photos, index in
+                // A narrowed run has no day to walk into: every day it holds
+                // came back in one request, so the run is its own page list
+                // and the viewer slides through all of it.
+                onOpen(ViewerRequest(photos: photos, index: index, label: nil,
+                                     origin: TimelineScreen.narrowedGroup))
             }
-            loaded = true
-        }
+        )
     }
 }
 
@@ -872,12 +800,10 @@ private struct TrashTab: View {
     @State private var returnFocus: FocusTarget?
 
     /// The trash is a photograph grid too: same column count and the same
-    /// arithmetic as `PhotoGrid`, so a restored tile does not jump size when it
-    /// goes back to its album.
+    /// arithmetic as `PhotoGrid`, from the one function that holds it, so a
+    /// restored tile does not jump size when it goes back to its album.
     private var trashTile: CGFloat {
-        guard gridWidth > 0 else { return TVTheme.tile }
-        let gaps = TVTheme.tileGap * CGFloat(settings.columns - 1)
-        return (gridWidth - gaps) / CGFloat(settings.columns)
+        TVGrid.tile(width: gridWidth, columns: settings.columns)
     }
 
     private static let clearQuestion = ConfirmLayer.Question(
@@ -889,81 +815,76 @@ private struct TrashTab: View {
 
     var body: some View {
         ZStack {
-            ScreenDeck(isShowingDetail: false, onBack: {}) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 28) {
-                        SectionHeader(title: "回收站",
-                                      subtitle: photos.isEmpty ? nil : "\(photos.count) 项")
-                            .padding(.top, 28)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    SectionHeader(title: "回收站",
+                                  subtitle: photos.isEmpty ? nil : "\(photos.count) 项")
+                        .padding(.top, 28)
 
-                        // Where the clear action lives has been wrong twice. As a
-                        // chip beside the title it was unreachable: a chip at the
-                        // right edge has no row above it to come down from, so the
-                        // remote never landed on it. As the last cell of the grid
-                        // the focus path worked, but it only appeared after
-                        // scrolling past every photograph — which on a bin with a
-                        // few dozen items is the same as not having it.
-                        //
-                        // A chip row is a single line of focus directly under the
-                        // tab bar (the row the 照片 tab uses for its shortcuts):
-                        // pressing down from the tab bar lands on it, select asks
-                        // the question, and it never scrolls out of view. It is
-                        // muted and the question opens on 取消, so the press that
-                        // lands here by accident still costs nothing. Verified on
-                        // the simulator with remote events: down → 清空回收站
-                        // focused, select → 取消 focused, Menu → focus back on the
-                        // chip.
-                        if !photos.isEmpty {
-                            HStack(spacing: 16) {
-                                Button {
-                                    ask(Self.clearQuestion) { Task { await clearAll() } }
-                                } label: {
-                                    Label("清空回收站", systemImage: "trash.slash")
-                                        .font(TVTheme.meta)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6)
-                                        .frame(minWidth: 132, minHeight: 52)
-                                }
-                                .buttonStyle(.card)
-                                .focused($focus, equals: .clear)
-                                Spacer(minLength: 0)
+                    // Where the clear action lives has been wrong twice. As a
+                    // chip beside the title it was unreachable: a chip at the
+                    // right edge has no row above it to come down from, so the
+                    // remote never landed on it. As the last cell of the grid
+                    // the focus path worked, but it only appeared after
+                    // scrolling past every photograph — which on a bin with a
+                    // few dozen items is the same as not having it.
+                    //
+                    // A chip row is a single line of focus directly under the
+                    // tab bar (the row the 照片 tab uses for its shortcuts):
+                    // pressing down from the tab bar lands on it, select asks
+                    // the question, and it never scrolls out of view. It is
+                    // muted and the question opens on 取消, so the press that
+                    // lands here by accident still costs nothing. Verified on
+                    // the simulator with remote events: down → 清空回收站
+                    // focused, select → 取消 focused, Menu → focus back on the
+                    // chip.
+                    if !photos.isEmpty {
+                        HStack(spacing: 16) {
+                            Button {
+                                ask(Self.clearQuestion) { Task { await clearAll() } }
+                            } label: {
+                                Label("清空回收站", systemImage: "trash.slash")
+                                    .font(TVTheme.meta)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .frame(minWidth: 132, minHeight: 52)
                             }
-                        }
-
-                        if photos.isEmpty {
-                            Text("回收站是空的").font(TVTheme.body).foregroundStyle(.tertiary)
-                                .padding(.top, 60)
-                        } else {
-                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(trashTile),
-                                                                          spacing: TVTheme.tileGap),
-                                                      count: settings.columns),
-                                      alignment: .leading, spacing: TVTheme.tileGap) {
-                                ForEach(photos) { photo in
-                                    Button {
-                                        ask(ConfirmLayer.Question(
-                                            title: "恢复这张照片？",
-                                            message: "会放回原来的位置。",
-                                            confirmLabel: "恢复",
-                                            symbol: "arrow.uturn.backward")) {
-                                            Task { await restore(photo) }
-                                        }
-                                    } label: {
-                                        PhotoTile(photo: photo, client: client, size: trashTile)
-                                    }
-                                    .buttonStyle(.card)
-                                    .focused($focus, equals: .photo(photo.id))
-                                }
-                            }
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width }
-                                              action: { gridWidth = $0 }
+                            .buttonStyle(.card)
+                            .focused($focus, equals: .clear)
+                            Spacer(minLength: 0)
                         }
                     }
-                    .padding(.horizontal, TVTheme.gutter)
-                    .padding(.bottom, 60)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if photos.isEmpty {
+                        Text("回收站是空的").font(TVTheme.body).foregroundStyle(.tertiary)
+                            .padding(.top, 60)
+                    } else {
+                        LazyVGrid(columns: TVGrid.columns(tile: trashTile,
+                                                          count: settings.columns),
+                                  alignment: .leading, spacing: TVTheme.tileGap) {
+                            ForEach(photos) { photo in
+                                Button {
+                                    ask(ConfirmLayer.Question(
+                                        title: "恢复这张照片？",
+                                        message: "会放回原来的位置。",
+                                        confirmLabel: "恢复",
+                                        symbol: "arrow.uturn.backward")) {
+                                        Task { await restore(photo) }
+                                    }
+                                } label: {
+                                    PhotoTile(photo: photo, client: client, size: trashTile)
+                                }
+                                .buttonStyle(.card)
+                                .focused($focus, equals: .photo(photo.id))
+                            }
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width }
+                                          action: { gridWidth = $0 }
+                    }
                 }
-            } detail: {
-                EmptyView()
+                .padding(.horizontal, TVTheme.gutter)
+                .padding(.bottom, 60)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             // Nothing behind the question or the progress may take focus. A
             // highlight left on a grid cell keeps the remote's presses, so the

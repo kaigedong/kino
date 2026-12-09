@@ -43,7 +43,6 @@ struct TimelineScreen: View {
 
     /// One focus-relay name for the narrowed run: it is one list, not one per day.
     static let narrowedGroup = "timeline:narrowed"
-    private static let funnelKey = "rail:timeline"
 
     /// True when the rail asks for something the per-day timeline cannot answer,
     /// which is every case except 全部 over 全部.
@@ -61,7 +60,7 @@ struct TimelineScreen: View {
     var body: some View {
         FilterRailLayer(open: $railOpen, scope: .all,
                         chosenScope: $scope, chosenType: $type,
-                        types: types, funnelKey: Self.funnelKey,
+                        types: types,
                         gridTarget: gridTarget) {
             ScrollView {
                 // The header sits above the lazy stack instead of inside it:
@@ -111,16 +110,14 @@ struct TimelineScreen: View {
 
     /// Where a right press out of the rail puts the highlight: the first tile of
     /// whatever the timeline is showing. A narrowing that came back with nothing
-    /// has no tile to take it, and a request nobody can consume leaves the screen
-    /// with no highlight at all, so the funnel takes it back instead.
-    private var gridTarget: FocusRelay.Target {
+    /// has no tile to take it — and there is no focusable funnel in the header to
+    /// hand it to either, so the answer is nil rather than a request nothing can
+    /// consume.
+    private var gridTarget: FocusRelay.Target? {
         if narrowedOn {
-            return narrowed.isEmpty
-                ? .control(Self.funnelKey)
-                : .cell(group: Self.narrowedGroup, index: 0)
+            return narrowed.isEmpty ? nil : .cell(group: Self.narrowedGroup, index: 0)
         }
-        if let day = months.first?.days.first { return .cell(group: Self.group(for: day), index: 0) }
-        return .control(Self.funnelKey)
+        return months.first?.days.first.map { .cell(group: Self.group(for: $0), index: 0) }
     }
 
     /// `照片 1,522 天`, the funnel, and the slideshow.

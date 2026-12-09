@@ -123,10 +123,14 @@ enum DayLabel {
     }
 
     /// The timeline's day, which may have come from the server without a date.
-    static func text(_ group: DayGroup, withMonth: Bool) -> String {
-        if let date = group.day.date { return text(date, withMonth: withMonth) }
+    static func text(_ day: TimelineDay, withMonth: Bool) -> String {
+        if let date = day.date { return text(date, withMonth: withMonth) }
         // No date, only the numbers the server did send.
-        return withMonth ? "\(group.day.month)月\(group.day.day)日" : "\(group.day.day)日"
+        return withMonth ? "\(day.month)月\(day.day)日" : "\(day.day)日"
+    }
+
+    static func text(_ group: DayGroup, withMonth: Bool) -> String {
+        text(group.day, withMonth: withMonth)
     }
 
     private static let full: DateFormatter = formatter("M月d日 EEE")
@@ -166,34 +170,53 @@ struct DatedPhotoList: View {
     var emptyText = "没有符合筛选的照片"
     let onOpen: ([Photo], Int) -> Void
 
-    private var filtered: [Photo] {
-        filter == .all ? photos : photos.filter { filter.matches($0) }
+    /// What the list derives from its photographs: the days, and the flat run the
+    /// viewer steps through.
+    ///
+    /// Both are a pass over up to 2,000 photographs with a sort inside each day,
+    /// and they used to be worked out in `body`: every state change of the rail,
+    /// the focus and the backdrop redid the whole sort. They are computed when the
+    /// photographs or the narrowing change instead, and `body` only reads them.
+    private struct Layout {
+        var sections: [PhotoDaySection] = []
+        var pageList: [Photo] = []
     }
 
+    @State private var layout = Layout()
+
     var body: some View {
-        let sections = PhotoTimeline.sections(from: filtered)
-        // The viewer walks the whole filtered list, not one day: opening a
-        // photograph and pressing right steps on into the next day, the same
-        // way it does from the timeline.
-        let pageList = sections.flatMap(\.photos)
         VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
-            if sections.isEmpty {
+            if layout.sections.isEmpty {
                 Text(emptyText)
                     .font(TVTheme.body)
                     .foregroundStyle(.tertiary)
                     .padding(.top, 40)
             }
-            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+            ForEach(Array(layout.sections.enumerated()), id: \.element.id) { index, section in
                 VStack(alignment: .leading, spacing: TVTheme.dayGap) {
-                    Text(heading(at: index, in: sections))
+                    Text(heading(at: index, in: layout.sections))
                         .font(TVTheme.dayHeader)
                         .foregroundStyle(.secondary)
                     PhotoGrid(photos: section.photos, client: client, group: group,
-                              indexOffset: section.startIndex, pageList: pageList,
+                              indexOffset: section.startIndex, pageList: layout.pageList,
                               onOpen: onOpen)
                 }
             }
         }
+        // `initial` because the first day has to be on screen when the list
+        // appears: without it an empty `layout` would draw the empty text over a
+        // list that has rows.
+        .onChange(of: photos, initial: true) { _, _ in rebuild() }
+        .onChange(of: filter) { _, _ in rebuild() }
+    }
+
+    private func rebuild() {
+        let filtered = filter == .all ? photos : photos.filter { filter.matches($0) }
+        let sections = PhotoTimeline.sections(from: filtered)
+        // The viewer walks the whole filtered list, not one day: opening a
+        // photograph and pressing right steps on into the next day, the same
+        // way it does from the timeline.
+        layout = Layout(sections: sections, pageList: sections.flatMap(\.photos))
     }
 
     /// `12月6日 周日`, and `6日 周日` under it, so a day costs one line and still

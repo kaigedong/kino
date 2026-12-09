@@ -108,6 +108,39 @@ final class FocusRelay {
     }
 }
 
+/// The arithmetic every grid and wall in the app lays itself out with: one
+/// square cell per column, the gaps taken out of the content width.
+///
+/// It is one function because it was three copies. The photograph grid, the wall
+/// of album covers and the recycle bin all asked the same question — how wide is
+/// a cell in a grid of N columns over this width — and the only way a wall of
+/// albums lines up column for column with the photographs under it is if the
+/// three answers are the same arithmetic.
+enum TVGrid {
+    /// The tile the badge was drawn for: six columns on the 1648pt of content
+    /// width this app actually gets. A tile is square, so one dimension says how
+    /// much of the drawn size a badge should keep — a 34pt badge is right on a
+    /// 251pt tile and a speck on a 391pt one.
+    static let badgeBaseline: CGFloat = 251
+
+    /// (content width - the gaps) / columns. `TVTheme.tile` is the answer before
+    /// the first measurement arrives: a cell that only said "be square" would be
+    /// sized by the photograph inside it and the row would come out ragged.
+    static func tile(width: CGFloat, columns: Int,
+                     gap: CGFloat = TVTheme.tileGap) -> CGFloat {
+        guard width > 0 else { return TVTheme.tile }
+        let gaps = gap * CGFloat(columns - 1)
+        return (width - gaps) / CGFloat(columns)
+    }
+
+    /// The columns for a grid of `tile`-wide cells: the other half of the same
+    /// arithmetic, written once so every grid spaces its rows the same way.
+    static func columns(tile: CGFloat, count: Int,
+                        gap: CGFloat = TVTheme.tileGap) -> [GridItem] {
+        Array(repeating: GridItem(.fixed(tile), spacing: gap), count: count)
+    }
+}
+
 /// A grid of photographs that are not one day: an album, a person, a category,
 /// a search result, or one day of a dated list. The viewer steps through the
 /// list `pageList` names, which is the whole filtered run when this grid is one
@@ -160,24 +193,16 @@ struct PhotoGrid: View {
     /// on both sides — so six columns is really 251pt. The old fixed 190 left a
     /// third of the content width empty beside the last tile of every row.
     private var tile: CGFloat {
-        guard width > 0 else { return TVTheme.tile }
-        let gaps = TVTheme.tileGap * CGFloat(settings.columns - 1)
-        return (width - gaps) / CGFloat(settings.columns)
+        TVGrid.tile(width: width, columns: settings.columns)
     }
 
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.fixed(tile), spacing: TVTheme.tileGap),
-              count: settings.columns)
+        TVGrid.columns(tile: tile, count: settings.columns)
     }
-
-    /// The tile the badge was drawn for: six columns on the content width this app
-    /// actually gets. A tile is square, so one dimension is enough to say how much
-    /// of the drawn size a badge should keep.
-    private static let badgeBaselineTile: CGFloat = 251
 
     private var badgeScale: CGFloat {
         guard width > 0 else { return 1 }
-        return tile / Self.badgeBaselineTile
+        return tile / TVGrid.badgeBaseline
     }
 
     var body: some View {
@@ -241,12 +266,19 @@ struct PhotoGrid: View {
         guard !photos.isEmpty else { return }
         // The range first: on a dated list every day's grid shares the name, and
         // only the day that holds the position may answer. A grid that is the
-        // whole list also takes a stale position past its end — the last tile
-        // was deleted while it was open — and clamps it, rather than leaving the
-        // highlight on nothing.
+        // whole list (no `pageList`) also takes a stale position past its end —
+        // the last tile was deleted while it was open — and clamps it, rather
+        // than leaving the highlight on nothing.
+        //
+        // The second half is only for that whole-list grid. A day of a dated list
+        // is not the whole list just because it starts at 0: it used to test
+        // `indexOffset == 0` and so the first day consumed every request the
+        // other days had not taken yet, clamping the highlight onto its own first
+        // tile. Opening the third day of a search result and closing it put the
+        // highlight back on the first day.
         var requested = relay.takeCell(group: group,
                                       within: indexOffset ..< indexOffset + photos.count)
-        if requested == nil, indexOffset == 0 {
+        if requested == nil, pageList == nil {
             requested = relay.takeCell(group: group).map { min(max($0, 0), photos.count - 1) }
         }
         guard let requested else { return }
@@ -353,17 +385,14 @@ struct CoverWall<Item: Identifiable, Card: View>: View {
     @State private var width: CGFloat = 0
 
     /// (content width - the gaps) / columns — the same arithmetic `PhotoGrid`
-    /// uses for its tiles. `TVTheme.tile` is only the answer before the first
-    /// measurement arrives.
+    /// uses for its tiles, from the one function that holds it. `TVTheme.tile` is
+    /// only the answer before the first measurement arrives.
     private var cardWidth: CGFloat {
-        guard width > 0 else { return TVTheme.tile }
-        let gaps = TVTheme.tileGap * CGFloat(settings.columns - 1)
-        return (width - gaps) / CGFloat(settings.columns)
+        TVGrid.tile(width: width, columns: settings.columns)
     }
 
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.fixed(cardWidth), spacing: TVTheme.tileGap),
-              count: settings.columns)
+        TVGrid.columns(tile: cardWidth, count: settings.columns)
     }
 
     private func key(_ item: Item) -> String { "\(keyPrefix)\(item.id)" }
@@ -493,10 +522,6 @@ struct PhotoListScreen: View {
     /// the same thing as an empty list.
     var loading = false
     var emptyText = "这里没有可显示的照片"
-    /// True for every screen that is a mixed list: the photographs are grouped
-    /// by day and can be narrowed to one type. False only where that would be
-    /// two controls for one list.
-    var dated = true
     /// False for a screen that is already one type (a media type): a 视频 row on
     /// the 视频 screen is a control that cannot do anything.
     var filterable = true
@@ -514,8 +539,6 @@ struct PhotoListScreen: View {
     /// so this only exists to give the rail's binding somewhere to write.
     @State private var scope: PhotoScope = .all
     @State private var railOpen = false
-
-    private var funnelKey: String { "rail:\(group)" }
 
     /// Only the types this list actually holds. A row that would come back empty
     /// is a dead end, so `PhotoTypeFilter.present` does not draw it.
@@ -537,7 +560,7 @@ struct PhotoListScreen: View {
     var body: some View {
         FilterRailLayer(open: $railOpen, scope: nil,
                         chosenScope: $scope, chosenType: $filter,
-                        types: types, funnelKey: funnelKey,
+                        types: types,
                         gridTarget: .cell(group: group, index: 0)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
@@ -578,12 +601,10 @@ struct PhotoListScreen: View {
                                 .foregroundStyle(.tertiary)
                                 .padding(.top, 40)
                         }
-                    } else if dated {
+                    } else {
                         DatedPhotoList(photos: photos, client: client, group: group,
                                        filter: filter, emptyText: narrowedEmptyText,
                                        onOpen: onOpen)
-                    } else {
-                        PhotoGrid(photos: photos, client: client, group: group, onOpen: onOpen)
                     }
                 }
                 .padding(.horizontal, TVTheme.gutter)
