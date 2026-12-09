@@ -259,13 +259,17 @@ struct PhotoGrid: View {
 }
 
 /// A card for something that holds photographs: an album, a person, a category.
-/// A cover that failed to arrive leaves the name readable rather than an empty
-/// hole, so a wall of nine cards is still usable.
+/// A cover that is missing or will not load leaves the name readable rather than
+/// an empty hole, so a wall of nine cards is still usable.
 struct CoverCard<Footer: View>: View {
     let coverPath: String?
     let client: FnOSClient
     let title: String
     let subtitle: String?
+    /// What the cover slot shows when the cover is missing or will not load: the
+    /// person wall names a person, an album wall names a photograph. Nil leaves
+    /// the slot to `RemoteImage`, which is what the photograph grid does.
+    var placeholderSymbol: String? = nil
     /// The card's width, handed down by the wall. A cover is square, so the
     /// width is also its height; the text under it keeps its size and takes the
     /// same width, so a wider column is a bigger cover rather than a bigger
@@ -277,8 +281,18 @@ struct CoverCard<Footer: View>: View {
         VStack(alignment: .leading, spacing: 12) {
             ZStack {
                 Rectangle().fill(.quaternary.opacity(0.25))
+                if let placeholderSymbol {
+                    // Under the cover, not over it: it is the answer to a card
+                    // with no picture, and it has to stay out of the way of one
+                    // that arrives.
+                    Image(systemName: placeholderSymbol)
+                        .font(.system(size: size * 0.3))
+                        .foregroundStyle(.secondary)
+                }
                 if let coverPath {
-                    RemoteImage(path: coverPath, client: client)
+                    RemoteImage(path: coverPath, client: client,
+                                holdsPlaceholder: placeholderSymbol == nil,
+                                showsBrokenGlyph: placeholderSymbol == nil)
                 }
                 footer()
             }
@@ -303,9 +317,9 @@ struct CoverCard<Footer: View>: View {
 
 extension CoverCard where Footer == EmptyView {
     init(coverPath: String?, client: FnOSClient, title: String, subtitle: String?,
-         size: CGFloat = TVTheme.tile) {
+         placeholderSymbol: String? = nil, size: CGFloat = TVTheme.tile) {
         self.init(coverPath: coverPath, client: client, title: title, subtitle: subtitle,
-                  size: size) { EmptyView() }
+                  placeholderSymbol: placeholderSymbol, size: size) { EmptyView() }
     }
 }
 

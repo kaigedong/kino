@@ -420,6 +420,7 @@ private struct AlbumsTab: View {
                                           title: album.name,
                                           subtitle: album.ownerName.map { "来自 \($0)" }
                                               ?? "\(album.count) 项",
+                                          placeholderSymbol: "photo.on.rectangle",
                                           size: width)
                             }
                         }
@@ -437,6 +438,7 @@ private struct AlbumsTab: View {
                             CoverCard(coverPath: album.posterUrl, client: client,
                                       title: album.name,
                                       subtitle: "\(album.count) 项",
+                                      placeholderSymbol: "photo.on.rectangle",
                                       size: width)
                                 .overlay(alignment: .topLeading) {
                                     if album.isBabyAlbum {
@@ -552,6 +554,7 @@ private struct PeopleTab: View {
                         CoverCard(coverPath: person.coverPath, client: client,
                                   title: person.displayName,
                                   subtitle: "\(person.count) 张",
+                                  placeholderSymbol: "person.crop.square",
                                   size: width)
                     }
                 }
@@ -659,6 +662,7 @@ private struct CategoriesTab: View {
                             CoverCard(coverPath: scene.coverPath, client: client,
                                       title: scene.displayName,
                                       subtitle: "\(scene.count) 张",
+                                      placeholderSymbol: "square.grid.2x2",
                                       size: width)
                         }
                         CoverWall(items: infos, keyPrefix: "scene",
@@ -666,6 +670,7 @@ private struct CategoriesTab: View {
                             CoverCard(coverPath: info.coverPath, client: client,
                                       title: info.displayName,
                                       subtitle: "\(info.count) 张",
+                                      placeholderSymbol: "square.grid.2x2",
                                       size: width)
                         }
                     }
