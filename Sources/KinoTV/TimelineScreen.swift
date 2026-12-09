@@ -64,13 +64,20 @@ struct TimelineScreen: View {
                         types: types, funnelKey: Self.funnelKey,
                         gridTarget: gridTarget) {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: TVTheme.sectionGap) {
+                // The header sits above the lazy stack instead of inside it:
+                // the focus engine links a control to the grid when they are
+                // siblings in one container, and inside a LazyVStack the header
+                // button was skipped and "up" went to the tab bar. The months
+                // stay lazy, so a thousand days still do not mount.
+                VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
                     header
                     if narrowedOn {
                         narrowedList
                     } else {
-                        ForEach(months) { month in
-                            MonthBlock(month: month, client: client, onOpen: onOpen)
+                        LazyVStack(alignment: .leading, spacing: TVTheme.sectionGap) {
+                            ForEach(months) { month in
+                                MonthBlock(month: month, client: client, onOpen: onOpen)
+                            }
                         }
                     }
                 }
@@ -122,28 +129,22 @@ struct TimelineScreen: View {
     /// screen with no title at all reads as a mistake, and the count beside it
     /// is the only place the size of the library is stated.
     private var header: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(spacing: 14) {
+            // A filter lives behind Play/Pause. The hint is a label, not a
+            // button: a focusable control in this header was never in the focus
+            // graph (up from the first tile went to the tab bar), and a visible
+            // control the remote cannot land on is a fake entry.
+            Image(systemName: FilterRail.symbol)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.tertiary)
             Text("照片").font(TVTheme.listTitle)
             Text(countLabel)
                 .font(TVTheme.small)
                 .foregroundStyle(.tertiary)
+            Text("播放键筛选")
+                .font(TVTheme.small)
+                .foregroundStyle(.quaternary)
             Spacer(minLength: 0)
-        }
-        // The funnel leads, and the position is not a matter of taste. A focus
-        // move looks for something above the tile it starts from, so a control in
-        // the far corner is reachable only from the tile under it — and a
-        // narrowed list is often one tile wide, which left the rail with no way
-        // back in. Leading, it is above the first column of every row, and every
-        // row has a first column.
-        //
-        // It hangs beside the line rather than standing in it, the way the
-        // slideshow does: a 48pt control in the `HStack` would hold the whole
-        // header at 48 and push the first photograph 15pt further down, which is
-        // the height this header exists to save. The leading padding is its slot.
-        .padding(.leading, 62)
-        .overlay(alignment: .leading) {
-            HeaderButton(symbol: FilterRail.symbol, label: "筛选",
-                         key: Self.funnelKey) { railOpen = true }
         }
         .overlay(alignment: .trailing) {
             if let trailing { trailing }

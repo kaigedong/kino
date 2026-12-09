@@ -265,7 +265,9 @@ struct FilterRailLayer<Content: View>: View {
     /// arrive after the tab bar, which clears any pending request on every
     /// direction press — the right press that got here is one of those.
     private func dismiss(_ how: FilterRail.Dismissal) {
-        let target: FocusRelay.Target = how == .menu ? .control(funnelKey) : gridTarget
+        // There is no focusable funnel in the header any more: both exits hand
+        // the highlight back to the first photograph, which is always there.
+        let target: FocusRelay.Target = gridTarget
         DispatchQueue.main.async {
             open = false
             relay.focus(target)
