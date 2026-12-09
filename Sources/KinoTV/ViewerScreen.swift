@@ -308,7 +308,15 @@ struct ViewerScreen: View {
     /// on, so it gets the server's own poster frame; without it, every step onto
     /// a video starts from black no matter how fast the player is.
     private func posterPath(_ photo: Photo) -> String {
-        guard photo.isVideo else { return photo.originalPath(client) }
+        // A still never comes from `/stream/v/`: for a Live Photo that route
+        // answers with the motion clip, and UIKit gets a QuickTime file where it
+        // expected an image. Shared albums drop the `additional` block, so the
+        // shipped URL is absent exactly where the fallback used to fire. The
+        // original-size thumbnail is the still the server will render for any
+        // photo, Live or not.
+        guard photo.isVideo else {
+            return photo.thumbPath(.o, client) ?? photo.originalPath(client)
+        }
         return photo.thumbPath(.m, client) ?? photo.originalPath(client)
     }
 
