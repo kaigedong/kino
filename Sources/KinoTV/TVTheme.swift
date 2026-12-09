@@ -65,9 +65,11 @@ enum TVTheme {
     /// descenders. 20 is the smallest gap that clears it.
     static let dayGap: CGFloat = 20
     /// One grid cell. Square, so rows stay even and a day's height is
-    /// predictable before any thumbnail has arrived. The photograph grid derives
-    /// its own size from the screen (see `PhotoGrid.columnCount`); this is the
-    /// cell the walls of albums, people and categories are built on.
+    /// predictable before any thumbnail has arrived. It is a fallback rather than
+    /// a size now: the photograph grid (`PhotoGrid`) and the walls of albums,
+    /// people and categories (`CoverWall`) both derive their cell from the content
+    /// width and 设置 → 每行照片数, and this is what they draw before the first
+    /// measurement arrives.
     static let tile: CGFloat = 190
 
     // MARK: - Motion

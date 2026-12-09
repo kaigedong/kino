@@ -7,7 +7,8 @@ struct PhotoTile: View {
     let photo: Photo
     let client: FnOSClient
     /// The cell, square. A photograph grid derives this from its own width (see
-    /// `PhotoGrid`); the walls of cards keep the fixed `TVTheme.tile`.
+    /// `PhotoGrid`); `TVTheme.tile` is only the value before that measurement
+    /// arrives.
     var size: CGFloat = TVTheme.tile
     /// How much bigger or smaller than the tile it was drawn for this one is.
     /// A 34pt badge on a 211pt tile is a speck in the corner; on a 391pt tile it
@@ -133,8 +134,9 @@ struct PhotoGrid: View {
     /// column count, so changing the number resizes the grid instead of resizing
     /// the hole it sits in. Every `PhotoGrid` in the app reads this, which is what
     /// makes the setting apply to the timeline, the favourites, an album, a person,
-    /// a scene and a growth album at once. The walls of cards (`CoverWall`) are
-    /// not photographs in a row and keep `TVTheme.tile`.
+    /// a scene and a growth album at once. The walls of cards (`CoverWall`) read
+    /// the same setting and do the same arithmetic, so a wall of albums and the
+    /// photographs under it line up column for column.
     @Environment(AppSettings.self) private var settings
     @Environment(FocusRelay.self) private var relay
     @FocusState private var focus: Int?
@@ -253,6 +255,11 @@ struct CoverCard<Footer: View>: View {
     let client: FnOSClient
     let title: String
     let subtitle: String?
+    /// The card's width, handed down by the wall. A cover is square, so the
+    /// width is also its height; the text under it keeps its size and takes the
+    /// same width, so a wider column is a bigger cover rather than a bigger
+    /// font.
+    var size: CGFloat = TVTheme.tile
     @ViewBuilder let footer: () -> Footer
 
     var body: some View {
@@ -264,7 +271,7 @@ struct CoverCard<Footer: View>: View {
                 }
                 footer()
             }
-            .frame(width: TVTheme.tile, height: TVTheme.tile)
+            .frame(width: size, height: size)
             .clipShape(.rect(cornerRadius: TVTheme.rTile))
 
             VStack(alignment: .leading, spacing: 4) {
@@ -277,15 +284,17 @@ struct CoverCard<Footer: View>: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: TVTheme.tile, alignment: .leading)
+            .frame(width: size, alignment: .leading)
         }
         .padding(.bottom, 8)
     }
 }
 
 extension CoverCard where Footer == EmptyView {
-    init(coverPath: String?, client: FnOSClient, title: String, subtitle: String?) {
-        self.init(coverPath: coverPath, client: client, title: title, subtitle: subtitle) { EmptyView() }
+    init(coverPath: String?, client: FnOSClient, title: String, subtitle: String?,
+         size: CGFloat = TVTheme.tile) {
+        self.init(coverPath: coverPath, client: client, title: title, subtitle: subtitle,
+                  size: size) { EmptyView() }
     }
 }
 
@@ -295,35 +304,58 @@ extension CoverCard where Footer == EmptyView {
 /// the focus relay: coming back out of a pushed screen has to put the highlight
 /// back on the card that opened it, and only a control that knows its own key
 /// can accept that request.
+///
+/// It lays itself out the way `PhotoGrid` does, from 设置 → 外观 → 每行照片数 and
+/// the content width it is handed, so six albums stand in six columns over six
+/// photographs. The card is built with the width its column came out at, because
+/// a `VStack` of cover, title and subtitle cannot be sized from outside without
+/// the cover's own shape driving the column instead.
 struct CoverWall<Item: Identifiable, Card: View>: View {
     let items: [Item]
     /// Prefix of the card's focus key: `album`, `person`, `scene`, `media`. It
     /// has to agree with the route's `originKey` or the card will not be found.
     let keyPrefix: String
     let action: (Item) -> Void
-    @ViewBuilder let card: (Item) -> Card
+    /// The card for one item, at the width this wall's columns came out at.
+    @ViewBuilder let card: (Item, CGFloat) -> Card
 
     @Environment(FocusRelay.self) private var relay
+    @Environment(AppSettings.self) private var settings
     @FocusState private var focus: String?
+    /// Measured, not assumed: the content width the wall is really given. The
+    /// tvOS tab bar keeps a safe area on both sides, so this is narrower than the
+    /// screen by about 80pt a side.
+    @State private var width: CGFloat = 0
 
-    private static var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: TVTheme.tile, maximum: TVTheme.tile), spacing: TVTheme.tileGap)]
+    /// (content width - the gaps) / columns — the same arithmetic `PhotoGrid`
+    /// uses for its tiles. `TVTheme.tile` is only the answer before the first
+    /// measurement arrives.
+    private var cardWidth: CGFloat {
+        guard width > 0 else { return TVTheme.tile }
+        let gaps = TVTheme.tileGap * CGFloat(settings.columns - 1)
+        return (width - gaps) / CGFloat(settings.columns)
+    }
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.fixed(cardWidth), spacing: TVTheme.tileGap),
+              count: settings.columns)
     }
 
     private func key(_ item: Item) -> String { "\(keyPrefix)\(item.id)" }
 
     var body: some View {
-        LazyVGrid(columns: Self.columns, alignment: .leading, spacing: TVTheme.tileGap + 8) {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: TVTheme.tileGap + 8) {
             ForEach(items) { item in
                 Button {
                     action(item)
                 } label: {
-                    card(item)
+                    card(item, cardWidth)
                 }
                 .buttonStyle(.card)
                 .focused($focus, equals: key(item))
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onAppear { restoreFocus() }
         .onChange(of: relay.pending) { _, _ in restoreFocus() }
     }
