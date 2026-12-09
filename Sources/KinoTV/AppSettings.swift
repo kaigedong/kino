@@ -116,9 +116,27 @@ final class AppSettings {
     }
 
     /// Which pool the slideshow draws from. 全部 stays the day-by-day walk of
-    /// the timeline; the other three fetch one run and sample it.
-    var carouselSource: CarouselSource {
+    /// the timeline; the rest fetch one run and sample it, and 场景/人物/相册
+    /// take the object from `carouselPick`.
+    var carouselSource: CarouselSourceKind {
         didSet { defaults.set(carouselSource.rawValue, forKey: Key.carouselSource) }
+    }
+
+    /// 具体对象: the scene, person or album `carouselSource` names. Nil for the
+    /// four sources that do not need one, and nil again while a 场景 → 人物
+    /// switch is waiting for its own answer.
+    ///
+    /// Storage is three strings, through `CarouselPick.store` — one owner of the
+    /// keys, so the settings screen, the launch path and the slideshow cannot
+    /// read different records.
+    var carouselPick: CarouselPick? {
+        didSet {
+            if let carouselPick {
+                carouselPick.store(in: defaults)
+            } else {
+                CarouselPick.erase(from: defaults)
+            }
+        }
     }
 
     var carouselPrefersLandscape: Bool {
@@ -187,8 +205,17 @@ final class AppSettings {
         carouselEnabled = (defaults.object(forKey: Key.carouselEnabled) as? Bool) ?? true
         carouselIdleMinutes = Self.nearest(defaults.object(forKey: Key.carouselIdleMinutes) as? Int,
                                            in: Self.idleChoices, fallback: 5)
-        carouselSource = (defaults.string(forKey: Key.carouselSource)
-                            .flatMap(CarouselSource.init(rawValue:))) ?? .all
+        // A value this build no longer knows — an older build's, or one written
+        // by hand — falls back to 全部, which is the source every build has had.
+        let source = (defaults.string(forKey: Key.carouselSource)
+                        .flatMap(CarouselSourceKind.init(rawValue:))) ?? .all
+        carouselSource = source
+        // A pick that belongs to another kind is what a half-finished switch
+        // leaves behind. It is dropped rather than corrected, so the settings
+        // screen asks for the object instead of the slideshow showing the wrong
+        // one.
+        carouselPick = CarouselPick.stored(in: defaults)
+            .flatMap { $0.kind == source && source.needsPick ? $0 : nil }
         carouselPrefersLandscape =
             (defaults.object(forKey: Key.carouselPrefersLandscape) as? Bool) ?? true
         carouselFit = (defaults.string(forKey: Key.carouselFit)

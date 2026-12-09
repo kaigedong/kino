@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Hands out one photograph at a time from the pool 设置 → 轮播 → 来源 names:
-/// the whole library, the photographs somebody kept, the clips, the live photos.
+/// the whole library, the photographs somebody kept, the clips, the live photos,
+/// and one scene, one person, one album picked under 具体对象.
 ///
 /// The library is 1,500 days deep. Walking it in order would show a single
 /// afternoon for an hour, so the days are sampled evenly across the timeline and
@@ -11,9 +12,10 @@ import SwiftUI
 /// in the order it was taken can have that.
 ///
 /// The pool changes only where the photographs come from. 全部 is the timeline,
-/// fetched day by day as the walk reaches it; the other three arrive as one list
-/// (`CarouselSource.run`) which is bucketed into days here, so everything below
-/// the day walk — sampling, landscape preference, the per-day cursor — is shared.
+/// fetched day by day as the walk reaches it; every other source arrives as one
+/// list (`CarouselSourceKind.run`, or `CarouselPick.photos`) which is bucketed
+/// into days here, so everything below the day walk — sampling, landscape
+/// preference, the per-day cursor — is shared.
 @MainActor
 @Observable
 final class CarouselDeck {
@@ -21,7 +23,12 @@ final class CarouselDeck {
 
     /// The pool in force. A stored answer rather than a recomputed one: the
     /// verification switch must not change the pool halfway through a slideshow.
-    let source: CarouselSource
+    let source: CarouselSourceKind
+
+    /// The scene/person/album the source names, when it names one. Nil means
+    /// either a source that needs none, or one that needs one and has not been
+    /// given it yet — the screen tells those apart.
+    let pick: CarouselPick?
 
     private var days: [DayGroup] = []
 
@@ -45,13 +52,28 @@ final class CarouselDeck {
     /// empty instead of spinning over black forever, which reads as "stuck".
     private(set) var isEmpty = false
 
-    init(store: TimelineStore, source: CarouselSource = .selected, prefersLandscape: Bool = true) {
+    /// What the caption and the empty state call the pool: the object's name
+    /// when there is one, otherwise the source's own name.
+    var poolTitle: String { pick?.title ?? source.title }
+
+    /// A picked source with nothing picked. The empty state has one more thing
+    /// to say for it than the other sources do.
+    var needsPick: Bool { source.needsPick && pick == nil }
+
+    /// `pick` is nil from the one caller that has no settings instance
+    /// (`LibraryTabs` hand-builds the deck); the pick is then read from the same
+    /// defaults the settings screen writes. See `CarouselPick.inForce`.
+    init(store: TimelineStore,
+         source: CarouselSourceKind = .selected,
+         pick: CarouselPick? = nil,
+         prefersLandscape: Bool = true) {
         self.store = store
         self.source = source
+        self.pick = source.needsPick ? (pick ?? CarouselPick.inForce(for: source)) : nil
         self.prefersLandscape = prefersLandscape
         // 全部 is the one pool whose days are already in hand. The rest have to be
         // asked for, which is why the walk is prepared on the first slide.
-        if source.run == nil {
+        if source == .all {
             days = Self.sampleDays(store.months.flatMap(\.days), samples: samples)
         }
     }
@@ -98,22 +120,23 @@ final class CarouselDeck {
 
     /// The caption under the frame. 全部 is the library itself, so the day alone
     /// says where the photograph is from; a pool is worth naming, because the
-    /// same day on screen could be any of them: `收藏 · 12月7日 周一`.
+    /// same day on screen could be any of them: `收藏 · 12月7日 周一`. A picked
+    /// object is named by its own name, which says more than 场景 does.
     private func label(_ day: DayGroup) -> String {
-        source == .all ? day.title : "\(source.title) · \(day.title)"
+        source == .all ? day.title : "\(poolTitle) · \(day.title)"
     }
 
     private func photos(of day: DayGroup) async -> [Photo] {
-        source.run == nil ? await store.photos(for: day) : (pool[day.id] ?? [])
+        source == .all ? await store.photos(for: day) : (pool[day.id] ?? [])
     }
 
     /// Fetches the pool once, buckets it into days and samples those. 收藏 also
     /// passes through `keeps` so a photograph removed from the favourites since
     /// the slideshow started cannot slip through on a stale list.
     private func loadPool() async {
-        guard let run = source.run, !poolLoaded else { return }
+        guard source != .all, !poolLoaded else { return }
         poolLoaded = true
-        let fetched = await store.narrowedPhotos(scope: run.scope, type: run.type)
+        let fetched = await fetchedPool()
         var groups: [String: DayGroup] = [:]
         var newest: [String: Date] = [:]
         for photo in fetched where source.keeps(photo) {
@@ -127,6 +150,23 @@ final class CarouselDeck {
         }
         let ordered = newest.sorted { $0.value > $1.value }.compactMap { groups[$0.key] }
         days = Self.sampleDays(ordered, samples: samples)
+        #if DEBUG
+        // The one number a headless verification run cannot read off the screen:
+        // how many photographs the picked pool really held, and how many days the
+        // walk kept out of it.
+        print("[carousel] \(source.rawValue) pick=\(pick?.id ?? "-") pool=\(fetched.count) days=\(days.count)")
+        #endif
+    }
+
+    /// One list, from whichever endpoint the source names. 全部 has none: its
+    /// days come from the store as the walk reaches them.
+    private func fetchedPool() async -> [Photo] {
+        if let pick {
+            guard let client = store.client else { return [] }
+            return await pick.photos(from: client)
+        }
+        guard let run = source.run else { return [] }
+        return await store.narrowedPhotos(scope: run.scope, type: run.type)
     }
 
     /// Newest first, taken every n-th day, so the first pass touches the present
@@ -163,7 +203,17 @@ struct CarouselScreen: View {
             Color.black.ignoresSafeArea()
 
             if let photo {
-                RemoteImage(path: photo.originalPath(client), client: client,
+                // `thumbPath(.o)`, not `originalPath`. They agree for a
+                // photograph that arrived from the timeline or a search, which
+                // ships `additional.thumbnail.originalUrl`; they do not agree for
+                // one that arrived from `album/baby/getList`, which ships no
+                // `additional` at all. `originalPath` then falls back to
+                // `stream/v/{id}` — the *video* stream, measured: it answers
+                // `content-type: video/mp4`, and every frame of an album-sourced
+                // slideshow came out as the broken-photo icon. `thumbPath(.o)`
+                // composes `stream/p/t/{id}/o/{uuid}` from the photo's own uuid
+                // instead, which is the rendition that decodes.
+                RemoteImage(path: photo.thumbPath(.o, client), client: client,
                             contentMode: settings.carouselFit == .fill ? .fill : .fit,
                             holdsPlaceholder: false)
                     .ignoresSafeArea()
@@ -207,17 +257,22 @@ struct CarouselScreen: View {
                 .allowsHitTesting(false)
             } else if deck.isEmpty {
                 // A source with nothing in it is a legitimate answer — 收藏 is
-                // empty on a library nobody has starred — and it has to say so.
-                // Black with a spinner on it is indistinguishable from a broken
-                // app, and this one has no chrome to back out of.
+                // empty on a library nobody has starred, and a scene the AI
+                // search no longer recognises is empty too — and it has to say
+                // so. Black with a spinner on it is indistinguishable from a
+                // broken app, and this one has no chrome to back out of.
                 VStack(spacing: 18) {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 58, weight: .light))
                         .foregroundStyle(.tertiary)
-                    Text("这个来源暂时没有照片")
+                    Text(deck.needsPick ? "这个来源还没选具体对象" : "这个来源暂时没有照片")
                         .font(TVTheme.title)
                         .foregroundStyle(.secondary)
-                    Text("\(deck.source.title) · 按任意键退出")
+                    // 场景/人物/相册 without a pick is the one case where "no
+                    // photographs" would be a lie about the library; it says
+                    // which row answers it instead.
+                    Text(deck.needsPick ? "设置 → 轮播 → 具体对象 · 按任意键退出"
+                                        : "\(deck.poolTitle) · 按任意键退出")
                         .font(TVTheme.meta)
                         .foregroundStyle(.tertiary)
                 }
