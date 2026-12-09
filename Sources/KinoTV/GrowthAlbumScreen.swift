@@ -99,10 +99,10 @@ struct GrowthAlbumScreen: View {
                     if let onBack {
                         BackChip(action: onBack)
                     }
-                    SectionHeader(title: album.name, subtitle: subtitle)
+                    SectionHeader(title: album.name, subtitle: subtitle, compact: true)
                     Spacer(minLength: 0)
                 }
-                .padding(.top, 28)
+                .padding(.top, TVTheme.topPadding)
 
                 if loaded && years.isEmpty {
                     Text("这个相册还没有照片")
@@ -111,8 +111,12 @@ struct GrowthAlbumScreen: View {
                 }
 
                 ForEach(years) { section in
-                    VStack(alignment: .leading, spacing: 28) {
-                        Text(section.title).font(TVTheme.monthHeader)
+                    VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
+                        // An age is not a month: it does not merge into the day
+                        // below it, so it keeps a heading of its own — one step
+                        // down from a tab root's, because the days under it are
+                        // the screen.
+                        Text(section.title).font(TVTheme.title)
                         ForEach(section.days) { day in
                             GrowthDayBlock(
                                 day: day,
@@ -206,7 +210,7 @@ private struct GrowthDayBlock: View {
     @State private var photos: [Photo] = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: TVTheme.dayGap) {
             Text(GrowthAlbumScreen.dayLabel(day))
                 .font(TVTheme.dayHeader)
                 .foregroundStyle(.secondary)
