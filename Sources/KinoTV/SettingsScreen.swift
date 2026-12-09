@@ -323,7 +323,7 @@ struct SettingsScreen: View {
 
     private static func onOff(_ on: Bool) -> String { on ? "开" : "关" }
 
-    /// 当前服务器 as `host:port`, e.g. `10.147.20.x:5667`.
+    /// 当前服务器 as `host:port`, e.g. `<host>:<port>`.
     ///
     /// 服务器地址 above spells out the whole URL; this row says which server the
     /// screen it opens would leave, in the two fields that screen asks for. No

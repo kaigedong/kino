@@ -27,4 +27,4 @@ swiftc -parse-as-library -swift-version 5 -module-name KinoUploadVerification \
     "$root/Sources/Kino/Net/Uploader.swift" \
     "$root/tools/verify-upload.swift"
 
-KINO_COOKIE_FILE="${KINO_COOKIE_FILE:-/tmp/nas_cookie.txt}" "$binary" "$photo"
+: "${KINO_COOKIE_FILE:?set KINO_COOKIE_FILE to your session cookie file}" "$binary" "$photo"

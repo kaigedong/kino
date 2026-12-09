@@ -34,13 +34,17 @@ private struct UploadVerification {
         guard CommandLine.arguments.count == 2 else { throw VerificationFailure.usage }
         let fileURL = URL(fileURLWithPath: CommandLine.arguments[1])
         let environment = ProcessInfo.processInfo.environment
-        let cookiePath = environment["KINO_COOKIE_FILE"] ?? "/tmp/nas_cookie.txt"
+        guard let cookiePath = environment["KINO_COOKIE_FILE"], !cookiePath.isEmpty else {
+            throw VerificationFailure.cookieUnavailable
+        }
         guard let cookie = try? String(contentsOfFile: cookiePath, encoding: .utf8)
                 .trimmingCharacters(in: .whitespacesAndNewlines),
               !cookie.isEmpty
         else { throw VerificationFailure.cookieUnavailable }
 
-        let baseText = environment["KINO_BASE"] ?? "https://10.147.20.x:5667"
+        guard let baseText = environment["KINO_BASE"], !baseText.isEmpty else {
+            throw VerificationFailure.cookieUnavailable
+        }
         guard let base = URL(string: baseText), base.scheme != nil, base.host != nil else {
             throw FnOSError.badURL
         }
