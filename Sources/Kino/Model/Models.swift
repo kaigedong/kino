@@ -44,6 +44,15 @@ struct Photo: Decodable, Identifiable, Hashable {
     let width: Int?
     let height: Int?
     let isRaw: Bool?
+    /// The server's own Live Photo flag, and the only one a shared album's photo
+    /// carries: a granted album's listing drops the whole `additional` block, so
+    /// `videoUrl` is absent there. Measured 2026-12-09 — the account library says
+    /// 2 or 3 on its 231 live photos, each of which has `videoUrl` too, and 0 on
+    /// everything else; shared album UU's 2000-row page has no `additional` at all
+    /// and 1480 photos at `isLive: 1`, whose `/stream/v/<id>` answers a QuickTime
+    /// clip, while every still there without the field is a 404 on that route. So
+    /// 1 is the shared-album marker, and the library never sends it.
+    let isLive: Int?
     let isCanPreview: Int?
     let ownerName: String?
     let isCollect: Int?
@@ -60,11 +69,13 @@ struct Photo: Decodable, Identifiable, Hashable {
 
     var isFavorite: Bool { isCollect == 1 }
 
-    /// A Live Photo. The marker is the shipped `videoUrl`, not `isLive`: the
-    /// server sets that field for a still whose motion clip it will serve, and
-    /// it is the only signal that matches the 244 real live photos exactly.
+    /// A Live Photo. Two markers, because two mounts answer differently: the
+    /// shipped `videoUrl` in the `additional` block, and `isLive == 1` for a
+    /// shared album, which sends no `additional` at all (see `isLive`). Either
+    /// one means `/stream/v/<id>` will hand back the motion clip.
     var isLivePhoto: Bool {
-        !isVideo && (additional?.thumbnail?.videoUrl?.isEmpty == false)
+        guard !isVideo else { return false }
+        return additional?.thumbnail?.videoUrl?.isEmpty == false || isLive == 1
     }
 
     /// Width over height, guarded: the layout needs a number, never a crash.
@@ -441,7 +452,8 @@ extension Photo {
         Photo(id: id, photoUUID: photoUUID, dateTime: dateTime, photoDateTime: photoDateTime,
               fileType: fileType, category: category, fileName: fileName, fileSize: fileSize,
               filePath: filePath, width: width, height: height, isRaw: isRaw,
-              isCanPreview: isCanPreview, ownerName: ownerName, isCollect: on ? 1 : 0,
+              isLive: isLive, isCanPreview: isCanPreview, ownerName: ownerName,
+              isCollect: on ? 1 : 0,
               geo: geo, mediaDuration: mediaDuration, rotation: rotation,
               additional: additional)
     }
