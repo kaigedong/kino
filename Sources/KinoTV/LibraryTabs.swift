@@ -383,11 +383,12 @@ private struct AlbumsTab: View {
                                 .font(TVTheme.title)
                                 .foregroundStyle(.secondary)
                             CoverWall(items: shared, keyPrefix: "album",
-                                      action: { route = .album($0) }) { album in
+                                      action: { route = .album($0) }) { album, width in
                                 CoverCard(coverPath: album.posterUrl, client: client,
                                           title: album.name,
                                           subtitle: album.ownerName.map { "来自 \($0)" }
-                                              ?? "\(album.count) 项")
+                                              ?? "\(album.count) 项",
+                                          size: width)
                             }
                         }
                     }
@@ -400,10 +401,11 @@ private struct AlbumsTab: View {
                             Text("还没有相册").font(TVTheme.body).foregroundStyle(.tertiary)
                         }
                         CoverWall(items: own, keyPrefix: "album",
-                                  action: { route = .album($0) }) { album in
+                                  action: { route = .album($0) }) { album, width in
                             CoverCard(coverPath: album.posterUrl, client: client,
                                       title: album.name,
-                                      subtitle: "\(album.count) 项")
+                                      subtitle: "\(album.count) 项",
+                                      size: width)
                                 .overlay(alignment: .topLeading) {
                                     if album.isBabyAlbum {
                                         Text("成长")
@@ -514,10 +516,11 @@ private struct PeopleTab: View {
                     }
 
                     CoverWall(items: people, keyPrefix: "person",
-                              action: { route = .person($0) }) { person in
+                              action: { route = .person($0) }) { person, width in
                         CoverCard(coverPath: person.coverPath, client: client,
                                   title: person.displayName,
-                                  subtitle: "\(person.count) 张")
+                                  subtitle: "\(person.count) 张",
+                                  size: width)
                     }
                 }
                 .padding(.horizontal, TVTheme.gutter)
@@ -584,6 +587,22 @@ private struct CategoriesTab: View {
     @State private var infos: [SmartCategory] = []
     @State private var media: [MediaCategory] = []
 
+    /// What the 媒体类型 row is showing. Loading, empty and failed are three
+    /// different screens and only one of them can be true, so they are one value
+    /// rather than three flags that can disagree.
+    private enum MediaPhase: Equatable {
+        /// The request has not answered yet.
+        case loading
+        /// The server answered with rows.
+        case ready
+        /// The server answered with nothing.
+        case empty
+        /// The request threw.
+        case failed
+    }
+
+    @State private var mediaPhase: MediaPhase = .loading
+
     private var openedScene: SmartCategory? {
         if case let .scene(scene) = route { return scene }
         return nil
@@ -604,25 +623,66 @@ private struct CategoriesTab: View {
                     VStack(alignment: .leading, spacing: 18) {
                         Text("智能分类").font(TVTheme.title).foregroundStyle(.secondary)
                         CoverWall(items: scenes, keyPrefix: "scene",
-                                  action: { route = .scene($0) }) { scene in
+                                  action: { route = .scene($0) }) { scene, width in
                             CoverCard(coverPath: scene.coverPath, client: client,
                                       title: scene.displayName,
-                                      subtitle: "\(scene.count) 张")
+                                      subtitle: "\(scene.count) 张",
+                                      size: width)
                         }
                         CoverWall(items: infos, keyPrefix: "scene",
-                                  action: { route = .scene($0) }) { info in
+                                  action: { route = .scene($0) }) { info, width in
                             CoverCard(coverPath: info.coverPath, client: client,
                                       title: info.displayName,
-                                      subtitle: "\(info.count) 张")
+                                      subtitle: "\(info.count) 张",
+                                      size: width)
                         }
                     }
 
+                    // The heading stays in every phase, and the row under it
+                    // always paints something. It used to be a heading over a
+                    // wall of zero cards whenever the fetch came back empty —
+                    // no card, nothing focusable, no way to ask again — and from
+                    // the remote the row was simply gone. Verified: with the list
+                    // forced empty, down from the last 智能分类 card moved
+                    // nowhere and the accessibility tree held 媒体类型 with no
+                    // media button under it.
                     VStack(alignment: .leading, spacing: 18) {
                         Text("媒体类型").font(TVTheme.title).foregroundStyle(.secondary)
-                        CoverWall(items: media, keyPrefix: "media",
-                                  action: { route = .mediaCategory($0) }) { category in
-                            CategoryNameCard(title: category.displayName,
-                                             subtitle: "\(category.count) 张")
+                        switch mediaPhase {
+                        case .ready:
+                            CoverWall(items: media, keyPrefix: "media",
+                                      action: { route = .mediaCategory($0) }) { category, width in
+                                CategoryNameCard(title: category.displayName,
+                                                 subtitle: "\(category.count) 张",
+                                                 size: width)
+                            }
+                        case .loading:
+                            HStack(spacing: 14) {
+                                ProgressView()
+                                Text("正在读取媒体类型…")
+                                    .font(TVTheme.meta)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: 52)
+                        case .empty, .failed:
+                            HStack(spacing: 18) {
+                                Text(mediaPhase == .failed ? "媒体类型读取失败" : "服务器没有返回媒体类型")
+                                    .font(TVTheme.meta)
+                                    .foregroundStyle(.secondary)
+                                // A focusable way to ask again. Without it the
+                                // row is a dead end for the remote even once it
+                                // has something to say.
+                                Button {
+                                    Task { await loadMedia() }
+                                } label: {
+                                    Label("重试", systemImage: "arrow.clockwise")
+                                        .font(TVTheme.meta)
+                                        .padding(.horizontal, 6)
+                                        .frame(minWidth: 132, minHeight: 52)
+                                }
+                                .buttonStyle(.card)
+                                .accessibilityLabel(Text("重新读取媒体类型"))
+                            }
                         }
                     }
                 }
@@ -637,10 +697,28 @@ private struct CategoriesTab: View {
                 MediaScreen(category: category, client: client, onOpen: onOpen, onBack: pop)
             }
         }
+        // One task per request rather than one chain. The three used to be
+        // awaited in sequence with the media row last, so the row could not fill
+        // in until both AI category lists had arrived; a request that is slow,
+        // cancelled or failing on its own is now only its own row's problem.
+        .task { await loadMedia() }
         .task {
             if let page = try? await client.smartCategories("scene") { scenes = page.list ?? [] }
+        }
+        .task {
             if let page = try? await client.smartCategories("information") { infos = page.list ?? [] }
-            if let list = try? await client.mediaCategories() { media = list }
+        }
+    }
+
+    private func loadMedia() async {
+        mediaPhase = .loading
+        do {
+            let list = try await client.mediaCategories()
+            media = list
+            mediaPhase = list.isEmpty ? .empty : .ready
+        } catch {
+            media = []
+            mediaPhase = .failed
         }
     }
 }
@@ -650,6 +728,9 @@ private struct CategoriesTab: View {
 private struct CategoryNameCard: View {
     let title: String
     let subtitle: String
+    /// The column's width, handed down by the wall, so these cards line up with
+    /// the album and people walls beside them.
+    var size: CGFloat = TVTheme.tile
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -658,14 +739,14 @@ private struct CategoryNameCard: View {
                     .fill(.quaternary.opacity(0.18))
                 Text(title).font(TVTheme.title)
             }
-            .frame(width: TVTheme.tile, height: TVTheme.tile)
+            .frame(width: size, height: size)
             .clipShape(.rect(cornerRadius: TVTheme.rTile))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(TVTheme.body.weight(.medium))
                 Text(subtitle).font(TVTheme.meta).foregroundStyle(.secondary)
             }
-            .frame(width: TVTheme.tile, alignment: .leading)
+            .frame(width: size, alignment: .leading)
         }
         .padding(.bottom, 8)
     }

@@ -302,10 +302,17 @@ struct Empty: Decodable {}
 /// The numbers come from the web app's own map: 1 photo, 2 video, 3 live photo,
 /// 4 gif, 5 raw, 6 360, 7 panorama, 8 screenshot.
 struct MediaCategory: Decodable, Identifiable, Hashable {
-    let id: Int
     let category: Int
     let count: Int
     let uuid: String?
+
+    /// The type is what identifies a media category, not the `id` the server
+    /// sends with it: that id is a file's, and two types can come back sharing
+    /// it. Measured 2026-12-09, 照片 (category 1) and 实况照片 (category 3) both
+    /// came back as id 14438 with the same uuid, so a `ForEach` keyed on it drew
+    /// five cards where six belong and left a hole in the sixth column.
+    /// `category` is the number from the map below, and it is one per type.
+    var id: Int { category }
 
     var displayName: String {
         switch category {
