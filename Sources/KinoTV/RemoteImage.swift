@@ -120,6 +120,10 @@ struct RemoteImage: View {
     var placeholders: [String] = []
     /// Show how far the original has got once it has taken longer than a blink.
     var showsProgress = false
+    /// The broken-photo glyph for a picture that will not load and has nothing
+    /// behind it. A cover card draws its own placeholder instead, so it turns
+    /// this off rather than showing two badges for the same missing picture.
+    var showsBrokenGlyph = true
 
     @State private var image: UIImage?
     @State private var small: UIImage?
@@ -140,7 +144,7 @@ struct RemoteImage: View {
             }
             if let image {
                 picture(image).transition(.opacity)
-            } else if failed, small == nil {
+            } else if failed, small == nil, showsBrokenGlyph {
                 // A failed original over a thumbnail already on screen stays
                 // that thumbnail; only a picture with nothing behind it shows
                 // the broken-photo icon.
