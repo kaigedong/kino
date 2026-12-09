@@ -30,7 +30,10 @@ OUT="build"
 # updated yet.
 SDK_VERSION="$(xcrun --sdk appletvos --show-sdk-version 2>/dev/null || true)"
 SDK_VERSION="${SDK_VERSION:-26.0}"
-MIN_TVOS="${KINO_TVOS_MIN:-$SDK_VERSION}"
+# Deployment floor. The SDK is 27, but the app has always shipped with a
+# 26.0 floor and a television on tvOS 26 must still install it; override
+# with KINO_TVOS_MIN only when a build really needs the newer floor.
+MIN_TVOS="${KINO_TVOS_MIN:-26.0}"
 
 case "$MODE" in
   device)
