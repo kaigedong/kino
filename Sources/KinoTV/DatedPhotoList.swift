@@ -74,7 +74,7 @@ enum PhotoTimeline {
         for entry in ordered {
             let list = (buckets[entry.key] ?? []).sorted(by: newestFirst)
             sections.append(PhotoDaySection(id: entry.key, day: entry.day,
-                                            title: dayTitle.string(from: entry.day),
+                                            title: DayLabel.text(entry.day, withMonth: true),
                                             photos: list, startIndex: offset))
             offset += list.count
         }
@@ -107,13 +107,39 @@ enum PhotoTimeline {
         return f
     }()
 
-    /// `12月6日 周日`, the same heading a timeline day carries.
-    private static let dayTitle: DateFormatter = {
+}
+
+/// `12月6日 周日`, and `6日 周日` once the month has already been read.
+///
+/// A day used to sit under a 56pt month heading of its own, so every day cost
+/// two lines before a photograph appeared. The month is a prefix on the first
+/// day of that month now, and the day it belongs to carries it. Two screens read
+/// days (the timeline and every filtered list), so the wording lives in one
+/// place.
+enum DayLabel {
+    /// `12月6日 周日` for a day that starts a month, `6日 周日` for the rest.
+    static func text(_ date: Date, withMonth: Bool) -> String {
+        (withMonth ? full : short).string(from: date)
+    }
+
+    /// The timeline's day, which may have come from the server without a date.
+    static func text(_ group: DayGroup, withMonth: Bool) -> String {
+        if let date = group.day.date { return text(date, withMonth: withMonth) }
+        // No date, only the numbers the server did send.
+        return withMonth ? "\(group.day.month)月\(group.day.day)日" : "\(group.day.day)日"
+    }
+
+    private static let full: DateFormatter = formatter("M月d日 EEE")
+    private static let short: DateFormatter = formatter("d日 EEE")
+
+    /// The library is read in Chinese everywhere else in this app, so the
+    /// weekday comes from the same locale rather than the device's.
+    private static func formatter(_ format: String) -> DateFormatter {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEE"
+        f.dateFormat = format
         return f
-    }()
+    }
 }
 
 /// A filtered list, month over day, with the type chips above it.
@@ -156,7 +182,7 @@ struct DatedPhotoList: View {
         // photograph and pressing right steps on into the next day, the same
         // way it does from the timeline.
         let pageList = sections.flatMap(\.photos)
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
             if filterable {
                 chips
             }
@@ -167,11 +193,8 @@ struct DatedPhotoList: View {
                     .padding(.top, 40)
             }
             ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                VStack(alignment: .leading, spacing: 24) {
-                    if let month = monthHeading(at: index, in: sections) {
-                        Text(month).font(TVTheme.monthHeader)
-                    }
-                    Text(section.title)
+                VStack(alignment: .leading, spacing: TVTheme.dayGap) {
+                    Text(heading(at: index, in: sections))
                         .font(TVTheme.dayHeader)
                         .foregroundStyle(.secondary)
                     PhotoGrid(photos: section.photos, client: client, group: group,
@@ -216,18 +239,24 @@ struct DatedPhotoList: View {
         relay.focus(.cell(group: group, index: 0))
     }
 
-    /// `12月`, printed only when the month changes. The unknown-date section has
-    /// no month, so it is headed by its day title alone.
+    /// `12月6日 周日`, and `6日 周日` under it, so a day costs one line and still
+    /// says which month it is in. The unknown-date section has no month, so it
+    /// is headed by its own title.
+    private func heading(at index: Int, in sections: [PhotoDaySection]) -> String {
+        guard let day = sections[index].day else { return sections[index].title }
+        return DayLabel.text(day, withMonth: startsMonth(at: index, in: sections))
+    }
+
+    /// True when this day opens a month: the first day of the list, or the
+    /// first day whose month differs from the day above it.
     ///
     /// Compared by year and month: December 2025 followed by December 2024 are
-    /// the same month number and still need the heading twice.
-    private func monthHeading(at index: Int, in sections: [PhotoDaySection]) -> String? {
-        guard let day = sections[index].day else { return nil }
+    /// the same month number and both have to say so.
+    private func startsMonth(at index: Int, in sections: [PhotoDaySection]) -> Bool {
+        guard let day = sections[index].day else { return false }
+        guard index > 0, let previous = sections[index - 1].day else { return true }
         let parts = Calendar.current.dateComponents([.year, .month], from: day)
-        if index > 0, let previous = sections[index - 1].day {
-            let before = Calendar.current.dateComponents([.year, .month], from: previous)
-            if before.year == parts.year, before.month == parts.month { return nil }
-        }
-        return "\(parts.month ?? 0)月"
+        let before = Calendar.current.dateComponents([.year, .month], from: previous)
+        return parts.year != before.year || parts.month != before.month
     }
 }

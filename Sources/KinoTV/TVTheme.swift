@@ -14,16 +14,35 @@ enum TVTheme {
     // Sized for three metres, not an arm's length. The first pass was the Mac's
     // sizes plus a little and it read as tiny on the TV: the floor for body text
     // on a ten-foot screen is around 22pt, and headers have to clear 40.
+    //
+    // A list is the exception, and it is the reason this scale was reset. A
+    // 40pt title, a row of shortcuts, a 56pt month and a 27pt day between them
+    // held the first photograph 330pt down the screen: a third of a TV showing
+    // nothing. A list page now titles itself at 24 and spends the space on
+    // photographs instead, and every size below grew to stay readable at that
+    // distance rather than to make up for a heading that is no longer there.
     static let display = Font.system(size: 40, weight: .bold)
     static let title = Font.system(size: 30, weight: .semibold)
-    static let body = Font.system(size: 23, weight: .regular)
-    static let meta = Font.system(size: 18, weight: .medium)
+    static let body = Font.system(size: 29, weight: .regular)
+    static let meta = Font.system(size: 25, weight: .medium)
 
-    /// The timeline's two headers. The Mac has no equivalent because its
-    /// timeline is grouped by day only; on a ten-foot screen a month needs to
-    /// read before any photograph does.
-    static let monthHeader = Font.system(size: 56, weight: .bold)
-    static let dayHeader = Font.system(size: 27, weight: .semibold)
+    /// A list page's own heading: the tab bar already says 照片, so the title
+    /// only has to say it once more, quietly, above the first photograph.
+    static let listTitle = Font.system(size: 24, weight: .semibold)
+
+    /// The count of what a list holds, beside its title. It rides with the
+    /// title's size rather than at a size of its own.
+    static let small = Font.system(size: 19, weight: .medium)
+
+    /// A tile's corner badge glyph. The tile got wider with the new column
+    /// count, and a badge that stayed at its old size read as a speck on it.
+    static let badgeGlyph: CGFloat = 19
+
+    /// The day a run of photographs belongs to, with the month in front of it
+    /// when the month is new: `12月6日 周日`, and `6日 周日` after that. Both are
+    /// one line now, so there is no 56pt month heading above them. The Mac has
+    /// no equivalent because its timeline is grouped by day only.
+    static let dayHeader = Font.system(size: 24, weight: .semibold)
 
     // MARK: - Radius
 
@@ -34,10 +53,21 @@ enum TVTheme {
     // MARK: - Rhythm
 
     static let gutter: CGFloat = 56
-    static let sectionGap: CGFloat = 40
+    static let sectionGap: CGFloat = 20
     static let tileGap: CGFloat = 28
+    /// Between the top of a list and its title row. The tab bar already keeps
+    /// the top of the screen to itself; the old 40 stacked on top of it.
+    static let topPadding: CGFloat = 16
+    /// Between a day's heading and the photographs under it. The heading
+    /// belongs to the tiles below it, not to the day above, so this is small —
+    /// but not 12: `.card` grows the focused tile's plate about 20pt past the
+    /// tile, and at 12 the plate sat on the date above it and cut its
+    /// descenders. 20 is the smallest gap that clears it.
+    static let dayGap: CGFloat = 20
     /// One grid cell. Square, so rows stay even and a day's height is
-    /// predictable before any thumbnail has arrived.
+    /// predictable before any thumbnail has arrived. The photograph grid derives
+    /// its own size from the screen (see `PhotoGrid.columnCount`); this is the
+    /// cell the walls of albums, people and categories are built on.
     static let tile: CGFloat = 190
 
     // MARK: - Motion

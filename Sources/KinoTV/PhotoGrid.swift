@@ -6,6 +6,8 @@ import SwiftUI
 struct PhotoTile: View {
     let photo: Photo
     let client: FnOSClient
+    /// The cell, square. A photograph grid derives this from its own width (see
+    /// `PhotoGrid`); the walls of cards keep the fixed `TVTheme.tile`.
     var size: CGFloat = TVTheme.tile
 
     var body: some View {
@@ -14,25 +16,22 @@ struct PhotoTile: View {
             .clipShape(.rect(cornerRadius: TVTheme.rTile))
             .overlay(alignment: .topTrailing) {
                 if photo.isLivePhoto {
-                    ZStack {
-                        Circle().fill(.black.opacity(0.55))
-                        Image(systemName: "livephoto")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 26, height: 26)
-                    .padding(9)
+                    badge("livephoto")
                 } else if photo.isVideo {
-                    ZStack {
-                        Circle().fill(.black.opacity(0.55))
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: 26, height: 26)
-                    .padding(9)
+                    badge("play.fill")
                 }
             }
+    }
+
+    private func badge(_ symbol: String) -> some View {
+        ZStack {
+            Circle().fill(.black.opacity(0.55))
+            Image(systemName: symbol)
+                .font(.system(size: TVTheme.badgeGlyph, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: 34, height: 34)
+        .padding(9)
     }
 }
 
@@ -122,29 +121,56 @@ struct PhotoGrid: View {
     var pageList: [Photo]?
     let onOpen: ([Photo], Int) -> Void
 
+    /// How many photographs stand in a row.
+    ///
+    /// Six, not "as many 190pt cells as fit", which is what this was: on a
+    /// 1920-wide screen that came out at seven 190pt tiles with 300pt of empty
+    /// canvas beside them. The tile is now the content width with the gaps
+    /// taken out, divided by this, so changing the number resizes the grid
+    /// instead of resizing the hole it sits in. A local constant until
+    /// `AppSettings.columns` lands; that setting becomes this line and nothing
+    /// else.
+    static let columnCount = 6
+
     @Environment(FocusRelay.self) private var relay
     @FocusState private var focus: Int?
     /// The position this grid last put the highlight on. A delete shrinks the
     /// list under the highlight and the view it sat on goes with the
     /// photograph, so the grid has to know where it was to put it back.
     @State private var highlighted: Int?
+    /// The width the grid was given, measured rather than assumed. A tile that
+    /// only said "be square" would be sized by the photograph inside it and the
+    /// row would come out ragged; the cell needs a number, and the honest one is
+    /// the content width the grid is actually handed.
+    @State private var width: CGFloat = 0
 
-    private static let columns = [
-        GridItem(.adaptive(minimum: TVTheme.tile, maximum: TVTheme.tile), spacing: TVTheme.tileGap)
-    ]
+    /// (content width - the gaps) / columns. Six columns of 1920-wide screen
+    /// come out near 250pt; the old fixed 190 left a third of the content width
+    /// empty beside the last tile of every row.
+    private var tile: CGFloat {
+        guard width > 0 else { return TVTheme.tile }
+        let gaps = TVTheme.tileGap * CGFloat(Self.columnCount - 1)
+        return (width - gaps) / CGFloat(Self.columnCount)
+    }
+
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.fixed(tile), spacing: TVTheme.tileGap),
+              count: Self.columnCount)
+    }
 
     var body: some View {
-        LazyVGrid(columns: Self.columns, alignment: .leading, spacing: TVTheme.tileGap) {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: TVTheme.tileGap) {
             ForEach(Array(photos.enumerated()), id: \.element.id) { position, photo in
                 Button {
                     onOpen(pageList ?? photos, indexOffset + position)
                 } label: {
-                    PhotoTile(photo: photo, client: client)
+                    PhotoTile(photo: photo, client: client, size: tile)
                 }
                 .buttonStyle(.card)
                 .focused($focus, equals: position)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onAppear { restoreFocus() }
         .onChange(of: relay.pending) { _, _ in restoreFocus() }
         .onChange(of: focus) { _, now in
@@ -278,22 +304,63 @@ struct CoverWall<Item: Identifiable, Card: View>: View {
     }
 }
 
-/// A screen title with an optional line under it. Every section starts with one
-/// so the person knows which tab they are in without looking back at the bar.
+/// A screen title with an optional count beside it. Every section starts with
+/// one so the person knows which tab they are in without looking back at the bar.
+///
+/// A tab root keeps the 40pt heading: it is the one thing on a wall of cards and
+/// there is nothing above it to compete with. A list of photographs does not —
+/// the grid is the screen — so it titles itself at 24 and the count steps down
+/// with it rather than towering over it.
 struct SectionHeader: View {
     let title: String
     var subtitle: String?
     var trailing: AnyView?
+    var compact = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 18) {
-            Text(title).font(TVTheme.display)
+        HStack(alignment: .firstTextBaseline, spacing: compact ? 14 : 18) {
+            Text(title).font(compact ? TVTheme.listTitle : TVTheme.display)
             if let subtitle {
-                Text(subtitle).font(TVTheme.meta).foregroundStyle(.tertiary)
+                Text(subtitle)
+                    .font(compact ? TVTheme.small : TVTheme.body)
+                    .foregroundStyle(.tertiary)
             }
             Spacer(minLength: 0)
             trailing
         }
+    }
+}
+
+/// An icon control for a list's header row: one focusable thing in the corner,
+/// named in the focus relay so closing what it opened can hand the highlight
+/// back to it.
+struct HeaderButton: View {
+    let symbol: String
+    /// What a screen reader says. The icon alone does not name itself.
+    let label: String
+    /// The key `FocusRelay.control` uses to find this button again.
+    let key: String
+    let action: () -> Void
+
+    @Environment(FocusRelay.self) private var relay
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 22, weight: .semibold))
+                .frame(width: 48, height: 48)
+        }
+        .buttonStyle(.card)
+        .focused($focused)
+        .accessibilityLabel(Text(label))
+        .onAppear { restoreFocus() }
+        .onChange(of: relay.pending) { _, _ in restoreFocus() }
+    }
+
+    private func restoreFocus() {
+        guard relay.takeControl(key) else { return }
+        DispatchQueue.main.async { focused = true }
     }
 }
 
@@ -353,16 +420,23 @@ struct PhotoListScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
+                // Menu is the way back, and the tab bar answers it from
+                // anywhere. This row is the way back that is *visible*: a screen
+                // whose list came back empty has nothing to put the highlight
+                // on, and a page with no focus and no clue looks frozen. The
+                // chip and the title share one line, so the title costs the
+                // grid the chip's 56pt instead of a stacked header's 100.
                 HStack(alignment: .center, spacing: 22) {
                     if let onBack {
                         BackChip(action: onBack)
                     }
                     SectionHeader(title: title,
-                                  subtitle: subtitle.map { $0.isEmpty ? "" : $0 })
+                                  subtitle: subtitle.map { $0.isEmpty ? "" : $0 },
+                                  compact: true)
                     Spacer(minLength: 0)
                 }
-                .padding(.top, 24)
+                .padding(.top, TVTheme.topPadding)
 
                 if photos.isEmpty {
                     if loading {
@@ -433,54 +507,6 @@ struct MediaTypeScreen: View {
             }
             loaded = true
         }
-    }
-}
-
-/// A row of shortcuts under a section title. Chips are a single line of focus,
-/// so pressing down from the tab bar lands on them before the grid.
-struct ShortcutRow: View {
-    struct Shortcut: Identifiable {
-        let id: String
-        let title: String
-        let symbol: String
-
-        /// The chip's name in the focus relay; the 照片 tab's routes use the
-        /// same string as their `originKey`, so coming back from a shortcut puts
-        /// the highlight on the chip that was pressed.
-        var key: String { "shortcut:\(id)" }
-    }
-
-    let shortcuts: [Shortcut]
-    let action: (Shortcut) -> Void
-
-    @Environment(FocusRelay.self) private var relay
-    @FocusState private var focus: String?
-
-    var body: some View {
-        HStack(spacing: 16) {
-            ForEach(shortcuts) { shortcut in
-                Button {
-                    action(shortcut)
-                } label: {
-                    Label(shortcut.title, systemImage: shortcut.symbol)
-                        .font(TVTheme.meta)
-                        .padding(.horizontal, 6)
-                        .frame(minWidth: 132, minHeight: 52)
-                }
-                .buttonStyle(.card)
-                .focused($focus, equals: shortcut.key)
-            }
-            Spacer(minLength: 0)
-        }
-        .onAppear { restoreFocus() }
-        .onChange(of: relay.pending) { _, _ in restoreFocus() }
-    }
-
-    private func restoreFocus() {
-        guard case let .control(requested) = relay.pending,
-              shortcuts.contains(where: { $0.key == requested }),
-              relay.takeControl(requested) else { return }
-        DispatchQueue.main.async { focus = requested }
     }
 }
 

@@ -211,9 +211,14 @@ struct LibraryTabs: View {
 
 // MARK: - 照片
 
-/// The timeline, plus the one shortcut a person actually reaches for: their
-/// favourites. The media-type shortcuts live on the 分类 tab instead of being
-/// duplicated here.
+/// The timeline, and one control in its header.
+///
+/// This tab used to open with a row of six shortcuts — 轮播, 收藏, 视频, 实况,
+/// RAW, 截图 — between the title and the first photograph. They cost a third of
+/// the screen before a single picture appeared, and the tab bar plus the 分类 tab
+/// already reach nearly all of them. The row is gone: 轮播 stays here as an icon
+/// in the header's corner (it is the one of the six with no other home), and the
+/// rest are the filter rail's business.
 private struct PhotosTab: View {
     let client: FnOSClient
     let months: [MonthSection]
@@ -225,15 +230,6 @@ private struct PhotosTab: View {
     let onCarousel: () -> Void
 
     @Environment(TimelineStore.self) private var store
-
-    private static let shortcuts = [
-        ShortcutRow.Shortcut(id: "carousel", title: "轮播", symbol: "play.rectangle.on.rectangle"),
-        ShortcutRow.Shortcut(id: "favorites", title: "收藏", symbol: "heart"),
-        ShortcutRow.Shortcut(id: "video", title: "视频", symbol: "video"),
-        ShortcutRow.Shortcut(id: "live_photo", title: "实况", symbol: "livephoto"),
-        ShortcutRow.Shortcut(id: "raw", title: "RAW", symbol: "camera.raw"),
-        ShortcutRow.Shortcut(id: "screenshot", title: "截图", symbol: "squareshape.split.2x2"),
-    ]
 
     /// Only this tab's routes are this tab's business; a route pushed by another
     /// tab leaves the timeline on screen.
@@ -249,18 +245,10 @@ private struct PhotosTab: View {
             TimelineScreen(
                 months: months,
                 client: client,
-                serverLabel: client.base.host ?? "",
                 dayCount: dayCount,
-                chips: AnyView(
-                    ShortcutRow(shortcuts: Self.shortcuts) { shortcut in
-                        if shortcut.id == "carousel" {
-                            onCarousel()
-                        } else if shortcut.id == "favorites" {
-                            route = .favorites
-                        } else {
-                            route = .mediaType(token: shortcut.id, title: shortcut.title)
-                        }
-                    }
+                trailing: AnyView(
+                    HeaderButton(symbol: "play.rectangle.on.rectangle", label: "轮播",
+                                 key: "shortcut:carousel", action: onCarousel)
                 ),
                 onOpen: { photos, index, day in
                     // A walker, not a captured day: the viewer slides from one
