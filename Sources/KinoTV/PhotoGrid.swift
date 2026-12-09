@@ -157,6 +157,15 @@ struct PhotoGrid: View {
     var indexOffset: Int = 0
     /// The list to hand the viewer. Nil means `photos` is already the whole list.
     var pageList: [Photo]?
+    /// The list's name above this one, when a list is drawn as one grid per day
+    /// but the days do not share a `pageList` (the timeline fetches a day at a
+    /// time). The date list leaves these nil: its days are one run, and a press
+    /// that leaves a grid finds the next day by position.
+    var leading: String?
+    var following: String?
+    /// The focus anchor of the control an up press out of the first row lands
+    /// on. Only used when the grid has nothing above it in its own list.
+    var navTarget: String?
     let onOpen: ([Photo], Int) -> Void
 
     /// How many photographs stand in a row, from 设置 → 外观 → 每行照片数.
@@ -176,7 +185,15 @@ struct PhotoGrid: View {
     /// reports into the one the window owns, so the backdrop behind the timeline
     /// and the one behind an album are the same layer.
     @Environment(FocusAmbience.self) private var ambience
+    /// The focus topology: every cell of every grid on screen, and the guides
+    /// that name them. See `FocusGuide.swift` for why the grid states this at
+    /// all instead of letting the engine do the geometry.
+    private let anchors = FocusAnchors.shared
     @FocusState private var focus: Int?
+    /// Where the highlight sat in each row when it left that row, so an up press
+    /// into a short row returns to the cell the person was on rather than to the
+    /// column above the one they pressed from.
+    @State private var rowMemory: [Int: Int] = [:]
     /// The position this grid last put the highlight on. A delete shrinks the
     /// list under the highlight and the view it sat on goes with the
     /// photograph, so the grid has to know where it was to put it back.
@@ -196,8 +213,89 @@ struct PhotoGrid: View {
         TVGrid.tile(width: width, columns: settings.columns)
     }
 
-    private var columns: [GridItem] {
-        TVGrid.columns(tile: tile, count: settings.columns)
+    private var columnCount: Int { max(settings.columns, 1) }
+
+    /// The positions of one row, by their index in `photos`. Rows are the unit
+    /// the focus engine is told about, and a day whose count is not a multiple
+    /// of the column count ends on a short one.
+    private var rows: [[Int]] {
+        stride(from: 0, to: photos.count, by: columnCount).map { start in
+            Array(start ..< min(start + columnCount, photos.count))
+        }
+    }
+
+    private var column: Int { (focus ?? 0) % columnCount }
+    private var focusRow: Int? { focus.map { $0 / columnCount } }
+
+    /// The name a cell is registered under. The position in the whole run rather
+    /// than in this grid: a day of a dated list has no cells of its own to name
+    /// the day below with.
+    private func cellKey(_ local: Int) -> String { "\(group)#\(indexOffset + local)" }
+
+    /// One half of a row gap: the gap keeps its height and each half answers one
+    /// direction.
+    private static let rowGapBand: CGFloat = TVTheme.tileGap / 2
+    /// The band pulled out of the flow at a grid's edge. Tall enough to be a
+    /// target for a press, small enough to live in the gap that is already there.
+    private static let edgeBand: CGFloat = 12
+
+    /// One cell, hosted so the guides can name it. The button, its card effect and
+    /// its focus are still SwiftUI; hosting it is what a `UIFocusGuide` needs to
+    /// be able to point at a single photograph.
+    private func cell(_ position: Int) -> some View {
+        FocusAnchor(key: cellKey(position),
+                    size: CGSize(width: tile, height: tile),
+                    anchors: anchors) {
+            Button {
+                onOpen(pageList ?? photos, indexOffset + position)
+            } label: {
+                PhotoTile(photo: photos[position], client: client, size: tile,
+                          badgeScale: badgeScale)
+            }
+            .buttonStyle(.card)
+            .focused($focus, equals: position)
+        }
+    }
+
+    /// Where a down press out of `row` should land. Inside the grid that is the
+    /// same column of the row below, or the last cell of that row when the row
+    /// is shorter — the case the engine cannot find by itself. Past the last row
+    /// it is the first row of the day below, reached by position in a dated list
+    /// and by name in the timeline.
+    private func downTarget(fromRow row: Int, column: Int) -> String? {
+        guard rows.indices.contains(row) else { return nil }
+        if row + 1 < rows.count {
+            let below = rows[row + 1]
+            return cellKey(below[min(column, below.count - 1)])
+        }
+        // The day below starts its own rows, so the column is clamped to what
+        // that day's first row actually holds.
+        if let following {
+            guard let count = anchors.count(of: following) else { return nil }
+            return "\(following)#\(min(column, min(columnCount, count) - 1))"
+        }
+        guard pageList != nil else { return nil }
+        let next = indexOffset + photos.count
+        guard let count = anchors.count(of: group, startingAt: next) else { return nil }
+        return "\(group)#\(next + min(column, min(columnCount, count) - 1))"
+    }
+
+    /// Where an up press into `row` should land: the cell that row was left on.
+    private func upTarget(intoRow row: Int) -> String? {
+        guard rows.indices.contains(row), row > 0 else { return nil }
+        if let remembered = rowMemory[row - 1] { return cellKey(remembered) }
+        let above = rows[row - 1]
+        return cellKey(above[min(column, above.count - 1)])
+    }
+
+    /// Where an up press out of the first row lands: the last cell of the list
+    /// above, or the control that owns the top of the screen.
+    private var aboveTarget: String? {
+        if pageList != nil, indexOffset > 0 { return "\(group)#\(indexOffset - 1)" }
+        if let leading, let count = anchors.count(of: leading), count > 0 {
+            return "\(leading)#\(count - 1)"
+        }
+        return navTarget
     }
 
     private var badgeScale: CGFloat {
@@ -206,22 +304,71 @@ struct PhotoGrid: View {
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: TVTheme.tileGap) {
-            ForEach(Array(photos.enumerated()), id: \.element.id) { position, photo in
-                Button {
-                    onOpen(pageList ?? photos, indexOffset + position)
-                } label: {
-                    PhotoTile(photo: photo, client: client, size: tile,
-                              badgeScale: badgeScale)
+        // Rows, not one matrix. Each row is the unit a press moves between, and
+        // each gap between two rows carries the guide that says which cell the
+        // press lands on. The bands are not decoration: a guide is only honored
+        // inside the bounds of the view that owns it, so they are real views the
+        // height of the gaps the grid already drew — the row gap is split between
+        // them, and a band at a grid's edge rides in the air above or below the
+        // last row as an overlay, so the rhythm of the grid is unchanged.
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                let _ = anchors.revision
+                HStack(spacing: TVTheme.tileGap) {
+                    ForEach(row, id: \.self) { position in
+                        cell(position)
+                    }
                 }
-                .buttonStyle(.card)
-                .focused($focus, equals: position)
+                // The band above the first row: one way up, to the cell above
+                // this grid or to the control that owns the top of the screen.
+                // An overlay, so the grid keeps the shape it had; the band sits
+                // in the air the grid was already given.
+                .overlay(alignment: .top) {
+                    if rowIndex == 0 {
+                        FocusGuideStrip(anchors: anchors,
+                                        target: focusRow == 0 ? aboveTarget : nil,
+                                        height: Self.edgeBand)
+                            .offset(y: -Self.edgeBand)
+                    }
+                }
+                // The band below the last row: down into the day below.
+                .overlay(alignment: .bottom) {
+                    if rowIndex == rows.count - 1 {
+                        FocusGuideStrip(anchors: anchors,
+                                        target: focusRow == rowIndex
+                                            ? downTarget(fromRow: rowIndex, column: column)
+                                            : nil,
+                                        height: Self.edgeBand)
+                            .offset(y: Self.edgeBand)
+                    }
+                }
+
+                if rowIndex < rows.count - 1 {
+                    // Upper band: down out of this row. Lower band: up into the
+                    // next one, which returns to the cell that row was left on.
+                    // The two halves are the row spacing, split, so the grid's
+                    // rhythm does not change.
+                    FocusGuideStrip(anchors: anchors,
+                                    target: focusRow == rowIndex
+                                        ? downTarget(fromRow: rowIndex, column: column)
+                                        : nil,
+                                    height: Self.rowGapBand)
+                    FocusGuideStrip(anchors: anchors,
+                                    target: focusRow == rowIndex + 1
+                                        ? upTarget(intoRow: rowIndex + 1)
+                                        : nil,
+                                    height: Self.rowGapBand)
+                }
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .onAppear { restoreFocus() }
+        .onAppear {
+            anchors.record(group, start: indexOffset, count: photos.count)
+            restoreFocus()
+        }
         .onChange(of: relay.pending) { _, _ in restoreFocus() }
-        .onChange(of: focus) { _, now in
+        .onChange(of: focus) { before, now in
+            if let before, columnCount > 0 { rowMemory[before / columnCount] = before }
             if let now { highlighted = now }
             prefetchOriginal(at: now)
             // The photograph under the highlight is the one the window's
@@ -233,6 +380,7 @@ struct PhotoGrid: View {
             }
         }
         .onChange(of: photos.count) { before, now in
+            anchors.record(group, start: indexOffset, count: now)
             restoreFocus()
             // A delete is the one write that makes this list shorter. The
             // highlight was on the photograph that is gone, so the focus engine
@@ -283,10 +431,17 @@ struct PhotoGrid: View {
         }
         guard let requested else { return }
         let clamped = min(max(requested, 0), photos.count - 1)
-        // The request usually arrives in the same update that re-enables this
-        // grid (the viewer closing, a screen being pushed). Assigning the focus
-        // in that pass is dropped by the focus engine; one turn later it lands.
-        DispatchQueue.main.async { focus = clamped }
+        // The viewer covering the grid comes off in this same update, and the
+        // engine re-homes the moment it loses the highlight: it lands on the tab
+        // bar, which switches tab and pops the screen that was behind the
+        // viewer. Measured: asking one turn later put the highlight back on the
+        // cell, into a screen that no longer existed. So ask in this pass, and
+        // ask again in the next one for the case this pass cannot serve — a
+        // screen being pushed, where the grid is still disabled while it runs.
+        focus = clamped
+        DispatchQueue.main.async {
+            if focus != clamped { focus = clamped }
+        }
     }
 }
 
@@ -555,6 +710,15 @@ struct PhotoListScreen: View {
         "filter:\(group.isEmpty ? "pushed" : group)"
     }
 
+    /// The focus anchor of the control an up press out of the first row lands
+    /// on. One per screen: the pill when the screen has a filter to open, and
+    /// the 返回 chip when it does not. Both are the screen's own top control, and
+    /// naming one of them is what makes the landing the same every time instead
+    /// of whichever thing the engine found nearest that column.
+    private var navKey: String {
+        "nav:\(group.isEmpty ? "pushed" : group)"
+    }
+
     /// The count beside the title says how many the list holds; once the rail has
     /// narrowed it, the number that matters is what is on screen. Replacing the
     /// total keeps the line from claiming 1,699 items over a dozen videos.
@@ -583,7 +747,14 @@ struct PhotoListScreen: View {
                     // header's 100.
                     HStack(alignment: .center, spacing: 22) {
                         if let onBack {
-                            BackChip(action: onBack)
+                            if canFilter {
+                                BackChip(action: onBack)
+                            } else {
+                                FocusAnchor(key: navKey, size: nil,
+                                            anchors: .shared) {
+                                    BackChip(action: onBack)
+                                }
+                            }
                         }
                         // With a filter the title sits inside the pill — the
                         // rail collapsed is what the pill is, and the rail is
@@ -591,8 +762,16 @@ struct PhotoListScreen: View {
                         // type, which is already one type) there is nothing to
                         // open, so it is the plain heading it always was.
                         if canFilter {
-                            FilterPill(title: title, scope: scope, type: filter,
-                                       open: $railOpen, key: pillKey)
+                            // Hosted so an up press out of the grid can name it:
+                            // the pill is this screen's title, so "up" means the
+                            // title. It reads the focus relay, and a hosted view
+                            // starts with its own environment, so it is handed
+                            // over here.
+                            FocusAnchor(key: navKey, size: nil, anchors: .shared) {
+                                FilterPill(title: title, scope: scope, type: filter,
+                                           open: $railOpen, key: pillKey)
+                                    .environment(relay)
+                            }
                         } else {
                             SectionHeader(
                                 title: title,
@@ -620,7 +799,7 @@ struct PhotoListScreen: View {
                     } else {
                         DatedPhotoList(photos: photos, client: client, group: group,
                                        filter: filter, emptyText: narrowedEmptyText,
-                                       onOpen: onOpen)
+                                       navTarget: navKey, onOpen: onOpen)
                     }
                 }
                 .padding(.horizontal, TVTheme.gutter)

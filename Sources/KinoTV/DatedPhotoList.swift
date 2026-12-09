@@ -168,6 +168,10 @@ struct DatedPhotoList: View {
     /// The type the rail above this list is set to. 全部 is no narrowing at all.
     var filter: PhotoTypeFilter = .all
     var emptyText = "没有符合筛选的照片"
+    /// The focus anchor of the screen's own top control. The first day's up
+    /// press lands there; a later day's lands on the day above it, which the
+    /// grid finds by position.
+    var navTarget: String?
     let onOpen: ([Photo], Int) -> Void
 
     /// What the list derives from its photographs: the days, and the flat run the
@@ -199,7 +203,7 @@ struct DatedPhotoList: View {
                         .foregroundStyle(.secondary)
                     PhotoGrid(photos: section.photos, client: client, group: group,
                               indexOffset: section.startIndex, pageList: layout.pageList,
-                              onOpen: onOpen)
+                              navTarget: navTarget, onOpen: onOpen)
                 }
             }
         }

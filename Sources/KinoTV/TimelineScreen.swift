@@ -29,6 +29,7 @@ struct TimelineScreen: View {
     let onOpenRun: ([Photo], Int) -> Void
 
     @Environment(TimelineStore.self) private var store
+    @Environment(FocusRelay.self) private var relay
 
     /// What the rail is set to. Kept here rather than in the tab bar so closing
     /// the rail does not lose it, and so another tab's list is unaffected.
@@ -79,8 +80,15 @@ struct TimelineScreen: View {
                         narrowedList
                     } else {
                         LazyVStack(alignment: .leading, spacing: TVTheme.sectionGap) {
-                            ForEach(months) { month in
-                                MonthBlock(month: month, client: client, onOpen: onOpen)
+                            ForEach(Array(months.enumerated()), id: \.element.id) { index, month in
+                                MonthBlock(month: month, client: client,
+                                           // A press that leaves a day needs the
+                                           // day above or below it, and those can
+                                           // be in another month.
+                                           leading: neighbour(of: index, step: -1),
+                                           following: neighbour(of: index, step: 1),
+                                           navTarget: Self.navKey,
+                                           onOpen: onOpen)
                             }
                         }
                     }
@@ -133,10 +141,21 @@ struct TimelineScreen: View {
     /// select opens the rail, Menu out of the rail comes back here — which is
     /// what the old 「播放键筛选」 hint could never be. The count stays plain text
     /// beside it: it is a fact about the library, not something to press.
+    /// The focus anchor of the pill: where an up press out of the top row of the
+    /// first day lands. One name for the whole tab, because there is one pill.
+    static let navKey = "nav:timeline"
+
     private var header: some View {
         HStack(spacing: 14) {
-            FilterPill(title: "照片", scope: scope, type: type,
-                       open: $railOpen, key: Self.pillKey)
+            // Hosted so the grid below can name it: the pill is the page's title,
+            // so "up" means the title rather than whichever thing the engine
+            // found nearest that column. It reads the focus relay, and a hosted
+            // view starts with its own environment, so it is handed over here.
+            FocusAnchor(key: Self.navKey, size: nil, anchors: .shared) {
+                FilterPill(title: "照片", scope: scope, type: type,
+                           open: $railOpen, key: Self.pillKey)
+                    .environment(relay)
+            }
             Text(countLabel)
                 .font(TVTheme.small)
                 .foregroundStyle(.tertiary)
@@ -160,8 +179,17 @@ struct TimelineScreen: View {
                 .padding(.top, 40)
         } else {
             DatedPhotoList(photos: narrowed, client: client, group: Self.narrowedGroup,
-                           onOpen: onOpenRun)
+                           navTarget: Self.navKey, onOpen: onOpenRun)
         }
+    }
+
+    /// The day a press out of a month's edge day should name: the month before's
+    /// last day, or the month after's first, so a down press on the last row of a
+    /// month enters the next month instead of stopping at the boundary.
+    private func neighbour(of index: Int, step: Int) -> DayGroup? {
+        let other = index + step
+        guard months.indices.contains(other) else { return nil }
+        return step < 0 ? months[other].days.last : months[other].days.first
     }
 
     private var emptyText: String {
@@ -179,6 +207,11 @@ struct TimelineScreen: View {
 private struct MonthBlock: View {
     let month: MonthSection
     let client: FnOSClient
+    /// The day above this month and the day below it, so a press that leaves the
+    /// month's first or last day still has somewhere to go.
+    let leading: DayGroup?
+    let following: DayGroup?
+    let navTarget: String
     let onOpen: ([Photo], Int, DayGroup) -> Void
 
     var body: some View {
@@ -188,6 +221,13 @@ private struct MonthBlock: View {
                          // The month is said once, on the day it starts.
                          withMonth: position == 0,
                          client: client,
+                         leading: position == 0
+                             ? leading
+                             : month.days[position - 1],
+                         following: position == month.days.count - 1
+                             ? following
+                             : month.days[position + 1],
+                         navTarget: navTarget,
                          onOpen: onOpen)
             }
         }
@@ -198,6 +238,12 @@ private struct DayBlock: View {
     let day: DayGroup
     let withMonth: Bool
     let client: FnOSClient
+    /// The days around this one, for the focus guides: this tab fetches one day
+    /// at a time, so the grid cannot find the day below by position the way a
+    /// dated list can.
+    let leading: DayGroup?
+    let following: DayGroup?
+    let navTarget: String
     let onOpen: ([Photo], Int, DayGroup) -> Void
 
     @Environment(TimelineStore.self) private var store
@@ -221,7 +267,10 @@ private struct DayBlock: View {
                 }
             } else {
                 PhotoGrid(photos: photos, client: client,
-                          group: TimelineScreen.group(for: day)) { list, index in
+                          group: TimelineScreen.group(for: day),
+                          leading: leading.map(TimelineScreen.group(for:)),
+                          following: following.map(TimelineScreen.group(for:)),
+                          navTarget: navTarget) { list, index in
                     onOpen(list, index, day)
                 }
             }
