@@ -119,7 +119,13 @@ struct ViewerScreen: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            // An upright photograph does not fill a television, and the black
+            // bars it used to leave are the one thing on this screen that is
+            // not a photograph. The same layer the grid sits on, made from the
+            // picture being looked at, fills them with its own colour. It does
+            // not move when the bar opens: the bar is chrome over a picture, not
+            // a different screen.
+            AmbientBackdrop(photo: photo)
 
             // The photograph itself is the thing focus rests on — not the whole
             // stack. Two reasons: a focusable container that also holds the

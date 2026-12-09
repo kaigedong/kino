@@ -19,11 +19,9 @@ import SwiftUI
 ///   giving up the bar's arrow keys.
 /// - 时间线分组，类型 chips. The calendar is the shape of a photo library.
 ///
-/// Two rows from the plan are missing because the thing they would switch does not
-/// exist in this build: 沉浸背景 and 模糊强度. There is no backdrop behind the
-/// viewer and no blurred material of ours to make lighter or heavier, so a row
-/// here would be a switch wired to nothing — a fake entry, which this app does not
-/// ship. They go in when the immersive background itself does.
+/// 沉浸背景 and 模糊强度 were held back until the thing they switch existed: a
+/// row wired to nothing is a fake entry, which this app does not ship. The
+/// backdrop is `AmbientBackdrop` now, so the rows are here.
 ///
 /// RAW decoding has no row either: tvOS has no RAW decoder, so the server's
 /// transcoded original is the only path that works (task-3 measured it).
@@ -53,6 +51,8 @@ struct SettingsScreen: View {
     /// values and the presses cannot disagree about what exists.
     private enum Row: String, Hashable {
         case columns
+        case immersive
+        case blur
         case counter
         case seek
         case autoplayVideo
@@ -72,6 +72,8 @@ struct SettingsScreen: View {
         var title: String {
             switch self {
             case .columns: return "每行照片数"
+            case .immersive: return "沉浸背景"
+            case .blur: return "模糊强度"
             case .counter: return "位置计数"
             case .seek: return "快进步长"
             case .autoplayVideo: return "视频自动播放"
@@ -93,7 +95,7 @@ struct SettingsScreen: View {
         /// Select opens a layer of choices instead of flipping the value.
         var isChoice: Bool {
             switch self {
-            case .columns, .counter, .seek, .carouselIdle, .carouselFit: return true
+            case .columns, .blur, .counter, .seek, .carouselIdle, .carouselFit: return true
             default: return false
             }
         }
@@ -109,7 +111,7 @@ struct SettingsScreen: View {
     }
 
     private static let groups: [(title: String, rows: [Row])] = [
-        ("外观", [.columns]),
+        ("外观", [.columns, .immersive, .blur]),
         ("浏览", [.counter, .seek]),
         ("播放", [.autoplayVideo, .autoplayLive]),
         ("轮播", [.carousel, .carouselIdle, .carouselLandscape, .carouselFit]),
@@ -232,6 +234,8 @@ struct SettingsScreen: View {
     private func value(_ row: Row) -> String {
         switch row {
         case .columns: return "\(settings.columns) 张"
+        case .immersive: return Self.onOff(settings.immersiveBackdrop)
+        case .blur: return settings.blurStrength.title
         case .counter: return settings.counterMode.title
         case .seek: return "\(settings.seekStep) 秒"
         case .autoplayVideo: return Self.onOff(settings.autoplayVideo)
@@ -261,13 +265,14 @@ struct SettingsScreen: View {
 
     private func activate(_ row: Row) {
         switch row {
-        case .columns, .counter, .seek, .carouselIdle, .carouselFit:
+        case .columns, .blur, .counter, .seek, .carouselIdle, .carouselFit:
             choosing = row
             // Asked for in the pass after the layer exists: a request made in the
             // same update that creates it is dropped by the focus engine. The same
             // race, and the same fix, as the viewer's bar.
             DispatchQueue.main.async { choiceFocus = currentID(row) }
 
+        case .immersive: settings.immersiveBackdrop.toggle()
         case .autoplayVideo: settings.autoplayVideo.toggle()
         case .autoplayLive: settings.autoplayLive.toggle()
         case .carousel: settings.carouselEnabled.toggle()
@@ -276,6 +281,10 @@ struct SettingsScreen: View {
 
         case .clearCache:
             RemoteImages.shared.clear()
+            // The blurred backdrops are made from those pictures, so leaving them
+            // behind would be a 清除图片缓存 that did not clear the picture the
+            // person is looking at.
+            AmbientBlurStore.shared.clear()
             // The row's own value changes with it, so the banner is only saying
             // the press landed.
             show("已清除图片缓存")
@@ -307,6 +316,8 @@ struct SettingsScreen: View {
         switch row {
         case .columns:
             return AppSettings.columnChoices.map { Option(id: "\($0)", title: "\($0) 张") }
+        case .blur:
+            return AppSettings.BlurStrength.allCases.map { Option(id: $0.rawValue, title: $0.title) }
         case .counter:
             return AppSettings.CounterMode.allCases.map { Option(id: $0.rawValue, title: $0.title) }
         case .seek:
@@ -324,6 +335,7 @@ struct SettingsScreen: View {
     private func currentID(_ row: Row) -> String {
         switch row {
         case .columns: return "\(settings.columns)"
+        case .blur: return settings.blurStrength.rawValue
         case .counter: return settings.counterMode.rawValue
         case .seek: return "\(settings.seekStep)"
         case .carouselIdle: return "\(settings.carouselIdleMinutes)"
@@ -335,6 +347,7 @@ struct SettingsScreen: View {
     private func apply(_ row: Row, _ id: String) {
         switch row {
         case .columns: settings.columns = Int(id) ?? settings.columns
+        case .blur: settings.blurStrength = AppSettings.BlurStrength(rawValue: id) ?? settings.blurStrength
         case .counter: settings.counterMode = AppSettings.CounterMode(rawValue: id) ?? settings.counterMode
         case .seek: settings.seekStep = Int(id) ?? settings.seekStep
         case .carouselIdle: settings.carouselIdleMinutes = Int(id) ?? settings.carouselIdleMinutes

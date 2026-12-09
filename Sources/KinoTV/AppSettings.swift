@@ -5,9 +5,10 @@ import Observation
 ///
 /// Everything here was a constant before this file existed, and every default is
 /// that constant, so a build whose owner never opens 设置 behaves like the build
-/// that had no settings screen at all. The one exception is deliberate and is
-/// written down where it lives: the position counter starts always-on, which is
-/// the behaviour that was asked for, not the one that shipped.
+/// that had no settings screen at all. Two exceptions are deliberate and are
+/// written down where they live: the position counter starts always-on and the
+/// immersive backdrop starts on, both of which are the behaviour that was asked
+/// for, not the one that shipped.
 ///
 /// Where it is stored: `UserDefaults`. A sideloaded tvOS build loses its container
 /// on the next install — `SessionVault` keeps the password in the keychain for
@@ -44,6 +45,33 @@ final class AppSettings {
             switch self {
             case .fit: return "完整"
             case .fill: return "填满"
+            }
+        }
+    }
+
+    /// 模糊强度 — how heavy the layer behind the pictures is.
+    ///
+    /// The stored value is the name, and the number it means is here, so 设置's
+    /// three words and the backdrop's three radii cannot disagree.
+    enum BlurStrength: String, CaseIterable, Identifiable {
+        case light, medium, strong
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .light: return "轻"
+            case .medium: return "中"
+            case .strong: return "强"
+            }
+        }
+
+        /// A blur radius at the width the backdrop is drawn for.
+        var radius: Double {
+            switch self {
+            case .light: return 30
+            case .medium: return 60
+            case .strong: return 90
             }
         }
     }
@@ -95,6 +123,16 @@ final class AppSettings {
         didSet { defaults.set(carouselFit.rawValue, forKey: Key.carouselFit) }
     }
 
+    /// The focused photograph blurred behind the grid and the viewer. Off is the
+    /// black canvas this app had before `AmbientBackdrop` existed.
+    var immersiveBackdrop: Bool {
+        didSet { defaults.set(immersiveBackdrop, forKey: Key.immersiveBackdrop) }
+    }
+
+    var blurStrength: BlurStrength {
+        didSet { defaults.set(blurStrength.rawValue, forKey: Key.blurStrength) }
+    }
+
     /// Load a tile's original from the NAS when the highlight lands on it, so the
     /// viewer opens on a warm picture. Off means the original is fetched when it
     /// is actually opened, which is slower but quieter on the NAS.
@@ -114,6 +152,8 @@ final class AppSettings {
         static let carouselIdleMinutes = "settings.carouselIdle"
         static let carouselPrefersLandscape = "settings.carouselLandscape"
         static let carouselFit = "settings.carouselFit"
+        static let immersiveBackdrop = "settings.immersive"
+        static let blurStrength = "settings.blurStrength"
         static let prefetchOriginals = "settings.prefetch"
     }
 
@@ -144,6 +184,12 @@ final class AppSettings {
             (defaults.object(forKey: Key.carouselPrefersLandscape) as? Bool) ?? true
         carouselFit = (defaults.string(forKey: Key.carouselFit)
                         .flatMap(CarouselFit.init(rawValue:))) ?? .fit
+        // On by default for the same reason as the counter: it is what was asked
+        // for, not the plain black canvas it replaced. 中 is a blur that reads as
+        // colour without turning the sides of a picture into a smear.
+        immersiveBackdrop = (defaults.object(forKey: Key.immersiveBackdrop) as? Bool) ?? true
+        blurStrength = (defaults.string(forKey: Key.blurStrength)
+                        .flatMap(BlurStrength.init(rawValue:))) ?? .medium
         prefetchOriginals = (defaults.object(forKey: Key.prefetchOriginals) as? Bool) ?? true
     }
 
