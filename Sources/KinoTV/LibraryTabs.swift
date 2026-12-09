@@ -812,7 +812,10 @@ private struct TrashTab: View {
     let client: FnOSClient
     let onOpen: (ViewerRequest) -> Void
 
+    @Environment(AppSettings.self) private var settings
+
     @State private var photos: [Photo] = []
+    @State private var gridWidth: CGFloat = 0
     @State private var question: ConfirmLayer.Question?
     @State private var pendingAction: (() -> Void)?
     @State private var notice: String?
@@ -830,6 +833,15 @@ private struct TrashTab: View {
     }
     @FocusState private var focus: FocusTarget?
     @State private var returnFocus: FocusTarget?
+
+    /// The trash is a photograph grid too: same column count and the same
+    /// arithmetic as `PhotoGrid`, so a restored tile does not jump size when it
+    /// goes back to its album.
+    private var trashTile: CGFloat {
+        guard gridWidth > 0 else { return TVTheme.tile }
+        let gaps = TVTheme.tileGap * CGFloat(settings.columns - 1)
+        return (gridWidth - gaps) / CGFloat(settings.columns)
+    }
 
     private static let clearQuestion = ConfirmLayer.Question(
         title: "清空回收站？",
@@ -885,9 +897,9 @@ private struct TrashTab: View {
                             Text("回收站是空的").font(TVTheme.body).foregroundStyle(.tertiary)
                                 .padding(.top, 60)
                         } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: TVTheme.tile,
-                                                                  maximum: TVTheme.tile),
-                                                         spacing: TVTheme.tileGap)],
+                            LazyVGrid(columns: Array(repeating: GridItem(.fixed(trashTile),
+                                                                          spacing: TVTheme.tileGap),
+                                                      count: settings.columns),
                                       alignment: .leading, spacing: TVTheme.tileGap) {
                                 ForEach(photos) { photo in
                                     Button {
@@ -899,12 +911,14 @@ private struct TrashTab: View {
                                             Task { await restore(photo) }
                                         }
                                     } label: {
-                                        PhotoTile(photo: photo, client: client)
+                                        PhotoTile(photo: photo, client: client, size: trashTile)
                                     }
                                     .buttonStyle(.card)
                                     .focused($focus, equals: .photo(photo.id))
                                 }
                             }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width }
+                                              action: { gridWidth = $0 }
                         }
                     }
                     .padding(.horizontal, TVTheme.gutter)
