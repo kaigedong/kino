@@ -35,6 +35,11 @@ struct ViewerScreen: View {
     @State private var hintVisible = true
     @FocusState private var photoFocused: Bool
     @FocusState private var barFocus: BarAction?
+    /// The layer a long press opens on a video. The bar stays a read-out — that
+    /// is what keeps ← → scrubbing — so a video's two write actions live here
+    /// instead, one press away from the picture.
+    @State private var videoActionsOpen = false
+    @FocusState private var actionFocus: VideoAction?
 
     /// Deleting is behind a question. While it is up, everything that could
     /// take focus or answer a direction press behind it is switched off.
@@ -129,15 +134,20 @@ struct ViewerScreen: View {
                 // so the picture keeps the focus there and ← → still scrub.
                 .focusable(photo?.isVideo == true || !barOpen)
                 .focused($photoFocused)
-                .disabled(confirmingDelete)
-                .onTapGesture {
-                    // Select on the picture is the least surprising way to
-                    // pause: the bar is a read-out, so the click has to land on
-                    // the thing being watched.
-                    guard let photo, photo.isVideo, !confirmingDelete else { return }
-                    openBar()
-                    toggleVideo()
-                }
+                .disabled(confirmingDelete || videoActionsOpen)
+                // Select on the picture is the least surprising way to pause:
+                // the bar is a read-out, so the click has to land on the thing
+                // being watched. Holding it is how a video's write actions are
+                // reached, and `exclusively(before:)` is what keeps one press
+                // from being both: the long press is tried first, and only a
+                // press it rejects goes on to be the tap. Two separate gesture
+                // modifiers fire together on tvOS, so a hold also toggled
+                // playback.
+                .gesture(
+                    LongPressGesture(minimumDuration: 0.6)
+                        .onEnded { _ in openVideoActions() }
+                        .exclusively(before: TapGesture().onEnded { tapOnSurface() })
+                )
 
             if let photo {
                 VStack {
@@ -159,7 +169,7 @@ struct ViewerScreen: View {
                 .id(photo.id)
             }
 
-            if barOpen, let photo {
+            if barOpen, !videoActionsOpen, let photo {
                 VStack {
                     Spacer(minLength: 0)
                     infoBar(photo)
@@ -173,6 +183,25 @@ struct ViewerScreen: View {
                 .onAppear {
                     guard !photo.isVideo, barFocus == nil else { return }
                     barFocus = firstBarAction()
+                }
+            }
+
+            // The same bottom slot as the bar, so the layer reads as this
+            // picture's controls rather than as a panel from somewhere else. The
+            // bar is not drawn under it: one of the two is the thing the presses
+            // are going to.
+            if videoActionsOpen, let photo {
+                VStack {
+                    Spacer(minLength: 0)
+                    videoActionLayer(photo)
+                        .padding(.horizontal, 44)
+                        .padding(.bottom, 44)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+                .onAppear {
+                    // Same race as the bar's: asking in the pass that creates
+                    // the layer is dropped, one turn later it lands.
+                    DispatchQueue.main.async { actionFocus = .favorite }
                 }
             }
 
@@ -200,14 +229,16 @@ struct ViewerScreen: View {
             }
         }
         .animation(.easeOut(duration: 0.16), value: confirmingDelete)
+        .animation(.easeOut(duration: 0.16), value: videoActionsOpen)
         .animation(.easeOut(duration: 0.25), value: notice)
         .onMoveCommand(perform: handleMove)
         .onExitCommand {
             if confirmingDelete { cancelDelete() }
+            else if videoActionsOpen { closeVideoActions() }
             else if barOpen { closeBar() }
             else { close() }
         }
-        .onPlayPauseCommand { if !confirmingDelete { primaryAction() } }
+        .onPlayPauseCommand { if !confirmingDelete && !videoActionsOpen { primaryAction() } }
         .onChange(of: photoFocused) { _, focused in
             // Up from a still's bar hands the focus back to the photograph, and
             // the bar goes with it: left and right have changed meaning again,
@@ -287,6 +318,12 @@ struct ViewerScreen: View {
     /// read-out, so it has no cases here at all.
     private enum BarAction: Hashable, CaseIterable {
         case replay, favorite, delete
+    }
+
+    /// What a video's long-press layer offers. Deliberately not `BarAction`:
+    /// replay belongs to a Live Photo, and the bar has no cases on a video.
+    private enum VideoAction: Hashable, CaseIterable {
+        case favorite, delete
     }
 
     @ViewBuilder
@@ -429,6 +466,10 @@ struct ViewerScreen: View {
     /// read it in one screenful.
     private func handleMove(_ direction: MoveCommandDirection) {
         guard !confirmingDelete else { return }
+        // The action layer has the focus, and its buttons are the only thing a
+        // direction press could mean there. Letting the presses through would
+        // seek behind it and, on ↓, open the bar underneath it.
+        guard !videoActionsOpen else { return }
         if photo?.isVideo == true {
             switch direction {
             case .down: openBar()
@@ -514,6 +555,14 @@ struct ViewerScreen: View {
         else if photo.isLivePhoto { playMotionOnce() }
     }
 
+    /// A short press on the picture: a video pauses, and a still has nothing to
+    /// do here. A hold never reaches this; see the gesture on `surface`.
+    private func tapOnSurface() {
+        guard let photo, photo.isVideo, !confirmingDelete, !videoActionsOpen else { return }
+        openBar()
+        toggleVideo()
+    }
+
     private func perform(_ action: BarAction) {
         guard let photo else { return }
         switch action {
@@ -521,18 +570,112 @@ struct ViewerScreen: View {
             playMotionOnce()
         case .favorite:
             Task {
+                let on = !photo.isFavorite
                 do {
-                    try await client.setFavorite([photo.id], on: !photo.isFavorite)
+                    try await client.setFavorite([photo.id], on: on)
                 } catch {
                     showNotice("收藏失败：\(Self.message(error))")
                     return
                 }
-                await store.reload()
+                markFavorite(of: photo.id, on)
+                // A refresh, never a reload: the viewer is open over a tab and
+                // a pushed screen, and those have to survive the write.
+                await store.refresh()
                 closeBar()
             }
         case .delete:
             askDelete()
         }
+    }
+
+    // MARK: - The video action layer
+
+    /// The two write actions a video's bar deliberately does not hold.
+    ///
+    /// The bar has to stay one read-out row that owns no focus, because that is
+    /// what keeps ← → scrubbing the clip. So the actions sit behind a long press
+    /// on the picture instead of in the bar. A still already has them as buttons
+    /// in its bar and a Live Photo has no delete of its own here, so this does
+    /// nothing for either of them.
+    private func openVideoActions() {
+        guard let photo, photo.isVideo, !confirmingDelete, !videoActionsOpen else { return }
+        videoActionsOpen = true
+        // The picture gives the focus up, the same way it does for a still's
+        // bar: two things holding focus at once is what leaves the arrows
+        // walking photographs behind an open layer.
+        photoFocused = false
+    }
+
+    private func closeVideoActions() {
+        guard videoActionsOpen else { return }
+        actionFocus = nil
+        videoActionsOpen = false
+        DispatchQueue.main.async { photoFocused = true }
+    }
+
+    /// Two buttons in one row, hugging their own width: a layer over the
+    /// picture, not a screen. Room around them is for the focus platter, which
+    /// `.card` draws outside the button's frame.
+    private func videoActionLayer(_ photo: Photo) -> some View {
+        HStack(spacing: 14) {
+            videoActionButton(.favorite,
+                              symbol: photo.isFavorite ? "heart.fill" : "heart",
+                              label: photo.isFavorite ? "取消收藏" : "收藏")
+            videoActionButton(.delete, symbol: "trash", label: "删除")
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
+        .kinoGlass(TVTheme.rCard)
+    }
+
+    private func videoActionButton(_ action: VideoAction, symbol: String,
+                                   label: String) -> some View {
+        Button {
+            perform(action)
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 25, weight: .semibold))
+                Text(label).font(TVTheme.meta)
+            }
+            .frame(width: 172, height: 86)
+        }
+        .buttonStyle(.card)
+        .focused($actionFocus, equals: action)
+        // Nothing behind the question may take focus, or the remote could move
+        // the highlight out of the layer that is asking.
+        .disabled(confirmingDelete)
+        .accessibilityLabel(Text(label))
+    }
+
+    private func perform(_ action: VideoAction) {
+        guard let photo else { return }
+        switch action {
+        case .favorite:
+            Task {
+                let on = !photo.isFavorite
+                do {
+                    try await client.setFavorite([photo.id], on: on)
+                } catch {
+                    showNotice("收藏失败：\(Self.message(error))")
+                    return
+                }
+                // The layer stays open, so the label has to flip right here:
+                // pressing 收藏 again would otherwise send the same instruction
+                // and read as a press that was ignored.
+                markFavorite(of: photo.id, on)
+                await store.refresh()
+            }
+        case .delete:
+            askDelete()
+        }
+    }
+
+    /// The viewer steps a copy of the list, so a write has to land in that copy
+    /// too. Without this the heart keeps repeating what the server said a moment
+    /// ago, and the next press sends the same instruction again.
+    private func markFavorite(of id: Int, _ on: Bool) {
+        guard let i = photos.firstIndex(where: { $0.id == id }) else { return }
+        photos[i] = photos[i].withFavorite(on)
     }
 
     // MARK: - Deleting
@@ -548,15 +691,29 @@ struct ViewerScreen: View {
     private func askDelete() {
         guard photo != nil else { return }
         barFocus = nil
+        // A video asked from the long-press layer, and that layer closes rather
+        // than sitting open and unfocused behind the question: after a cancel
+        // the picture is where the presses have to go, so the layer must not be
+        // left covering the bottom of the screen with nothing to press in it.
+        actionFocus = nil
+        videoActionsOpen = false
         notice = nil
         confirmingDelete = true
     }
 
-    /// Back, cancel, or a press that missed the card: nothing has happened yet,
-    /// and the bar takes the focus back on the button that asked.
+    /// Back, cancel, or a press that missed the card: nothing has happened yet.
+    ///
+    /// A still asked from its bar, and gets that button back. A video asked from
+    /// the action layer, which closed to ask, so the picture takes the focus —
+    /// `barFocus` there would point at a button that a video's bar does not
+    /// have, and the focus engine would have nothing to give it to.
     private func cancelDelete() {
         guard confirmingDelete else { return }
         confirmingDelete = false
+        if photo?.isVideo == true {
+            DispatchQueue.main.async { photoFocused = true }
+            return
+        }
         DispatchQueue.main.async { barFocus = .delete }
     }
 
@@ -569,12 +726,13 @@ struct ViewerScreen: View {
             } catch {
                 // Closing here would say "deleted" while the photograph is
                 // still on the server, so the viewer stays and explains.
-                barFocus = .delete
+                if photo.isVideo { DispatchQueue.main.async { photoFocused = true } }
+                else { barFocus = .delete }
                 showNotice("删除失败：\(Self.message(error))")
                 return
             }
             didDelete = true
-            await store.reload()
+            await store.refresh()
             close()
         }
     }

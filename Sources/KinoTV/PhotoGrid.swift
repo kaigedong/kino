@@ -124,6 +124,10 @@ struct PhotoGrid: View {
 
     @Environment(FocusRelay.self) private var relay
     @FocusState private var focus: Int?
+    /// The position this grid last put the highlight on. A delete shrinks the
+    /// list under the highlight and the view it sat on goes with the
+    /// photograph, so the grid has to know where it was to put it back.
+    @State private var highlighted: Int?
 
     private static let columns = [
         GridItem(.adaptive(minimum: TVTheme.tile, maximum: TVTheme.tile), spacing: TVTheme.tileGap)
@@ -143,7 +147,23 @@ struct PhotoGrid: View {
         }
         .onAppear { restoreFocus() }
         .onChange(of: relay.pending) { _, _ in restoreFocus() }
-        .onChange(of: photos.count) { _, _ in restoreFocus() }
+        .onChange(of: focus) { _, now in
+            if let now { highlighted = now }
+        }
+        .onChange(of: photos.count) { before, now in
+            restoreFocus()
+            // A delete is the one write that makes this list shorter. The
+            // highlight was on the photograph that is gone, so the focus engine
+            // is left holding nothing and the next arrow press scrolls the page
+            // instead of moving the highlight. Only a grid whose count changed
+            // gets here, which is the grid the delete came from; the position
+            // now holds the photograph that took the deleted one's place.
+            guard now < before, let position = highlighted else { return }
+            DispatchQueue.main.async {
+                guard focus == nil, !photos.isEmpty else { return }
+                focus = min(position, photos.count - 1)
+            }
+        }
     }
 
     private func restoreFocus() {
@@ -388,6 +408,7 @@ struct MediaTypeScreen: View {
     let onOpen: ([Photo], Int) -> Void
     var onBack: (() -> Void)?
 
+    @Environment(TimelineStore.self) private var store
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
@@ -403,7 +424,10 @@ struct MediaTypeScreen: View {
             filterable: false,
             onBack: onBack
         )
-        .task {
+        // A write in the viewer refreshes the library rather than reloading it,
+        // so the list behind it has to watch the refresh counter: this is the
+        // same rule the other filtered screens follow.
+        .task(id: store.generation) {
             if let page = try? await client.search(filters: [.init(name: "file_type", value: token)]) {
                 photos = page.list ?? []
             }

@@ -99,7 +99,12 @@ private struct DayBlock: View {
                 }
             }
         }
-        .task(id: day.id) {
+        // The id carries the refresh counter as well as the day: a day that is
+        // already on screen has to fetch again after a write in the viewer, or
+        // a deleted photograph stays in its grid until the app is relaunched.
+        // The day is part of it because these views are the same type in a
+        // `ForEach` and must not be confused for one another.
+        .task(id: "\(day.id)#\(store.generation)") {
             photos = await store.photos(for: day)
             loaded = true
         }

@@ -49,9 +49,9 @@ final class TimelineStore {
     private(set) var client: FnOSClient?
     private(set) var serverLabel = ""
     private(set) var dayCount = 0
-    /// Bumped on every reload. A day that is already on screen watches it and
-    /// re-fetches, which is how a deleted photograph actually disappears from
-    /// the grid instead of waiting for the app to be relaunched.
+    /// Bumped on every reload and every refresh. A day that is already on screen
+    /// watches it and re-fetches, which is how a deleted photograph actually
+    /// disappears from the grid instead of waiting for the app to be relaunched.
     private(set) var generation = 0
 
     /// A day's photographs are fetched when that day scrolls into view, not up
@@ -111,6 +111,34 @@ final class TimelineStore {
             phase = .ready
         } catch {
             phase = .failed(Self.message(error))
+        }
+    }
+
+    /// Re-reads the library without taking the screen away.
+    ///
+    /// Every write in the viewer comes through here, and `reload()` cannot do
+    /// it: that one sets `.loading`, `RootView` swaps the whole tab bar out for
+    /// the spinner, and the section, the pushed screen, the highlight and the
+    /// open photograph all go with it — a press on 收藏 put the person back at
+    /// the top of 照片. `phase` stays `.ready`, so nothing behind the viewer is
+    /// rebuilt, and the two things a write really changed are fetched again:
+    /// the days (`months`, `dayCount`) here, and each mounted day's
+    /// photographs, which re-fetch because `generation` moved.
+    ///
+    /// A failed re-read leaves the old list alone. Emptying a screen someone is
+    /// looking at says "your library is gone" when the truth is one request.
+    func refresh() async {
+        guard let client else { return }
+        photosByDay = [:]
+        generation += 1
+        do {
+            let page = try await client.galleryTimeline()
+            let days = page.list ?? []
+            months = Self.months(from: days)
+            dayCount = days.count
+            phase = .ready
+        } catch {
+            // Keep what is on screen; the next write, or a launch, tries again.
         }
     }
 

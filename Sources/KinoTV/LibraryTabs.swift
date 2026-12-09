@@ -297,6 +297,11 @@ private struct FavoritesScreen: View {
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
+    /// A write in the viewer refreshes the library instead of reloading it, so
+    /// this list has to notice the refresh: without `generation` in the id, a
+    /// photograph taken out of 收藏 in the viewer stayed in the list behind it.
+    @Environment(TimelineStore.self) private var store
+
     private static let group = "favorites"
 
     var body: some View {
@@ -314,7 +319,7 @@ private struct FavoritesScreen: View {
             emptyText: "还没有收藏的照片",
             onBack: pop
         )
-        .task {
+        .task(id: store.generation) {
             if let page = try? await client.gallery(limit: 500, favoritesOnly: true) {
                 photos = page.list ?? []
             }
@@ -423,6 +428,8 @@ private struct AlbumScreen: View {
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
+    @Environment(TimelineStore.self) private var store
+
     var body: some View {
         Group {
             if album.isBabyAlbum {
@@ -443,7 +450,7 @@ private struct AlbumScreen: View {
                     loading: !loaded,
                     onBack: onBack
                 )
-                .task {
+                .task(id: store.generation) {
                     // `gallery/getList?album_id` would return the whole library
                     // for someone else's album; this one really scopes.
                     if let page = try? await client.albumPhotos(albumId: album.albumId) {
@@ -515,6 +522,8 @@ private struct PersonScreen: View {
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
+    @Environment(TimelineStore.self) private var store
+
     var body: some View {
         PhotoListScreen(
             title: person.displayName,
@@ -529,7 +538,7 @@ private struct PersonScreen: View {
             loading: !loaded,
             onBack: onBack
         )
-        .task {
+        .task(id: store.generation) {
             if let page = try? await client.personPhotos(personId: person.id) {
                 photos = page.list ?? []
             }
@@ -648,6 +657,8 @@ private struct SceneScreen: View {
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
+    @Environment(TimelineStore.self) private var store
+
     var body: some View {
         PhotoListScreen(
             title: scene.displayName,
@@ -662,7 +673,7 @@ private struct SceneScreen: View {
             loading: !loaded,
             onBack: onBack
         )
-        .task {
+        .task(id: store.generation) {
             // A scene is not a filter: the web app throws the category name at
             // the AI search endpoint as a keyword, and so do we.
             if let page = try? await client.magicSearch(scene.displayName) {
