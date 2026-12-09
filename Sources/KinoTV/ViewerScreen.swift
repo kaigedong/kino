@@ -287,8 +287,15 @@ struct ViewerScreen: View {
             // view was being created at that moment; this way the frame that
             // ends is simply uncovered.
             if let photo {
+                // Two stages for a still: the small renditions go up at once,
+                // the full one fades over them with a progress bar once the NAS
+                // starts taking a while. A video's poster is already the small
+                // rendition, so it has no ladder and no bar — its own poster
+                // plus the player is the map.
                 RemoteImage(path: posterPath(photo), client: client,
-                            contentMode: .fit, holdsPlaceholder: false)
+                            contentMode: .fit, holdsPlaceholder: false,
+                            placeholders: placeholderPaths(photo),
+                            showsProgress: !photo.isVideo)
             }
             if let player, playingVideoPart {
                 // A video's own player, without Apple's transport bar: our bar
@@ -318,6 +325,15 @@ struct ViewerScreen: View {
             return photo.thumbPath(.o, client) ?? photo.originalPath(client)
         }
         return photo.thumbPath(.m, client) ?? photo.originalPath(client)
+    }
+
+    /// The rungs the picture climbs before the original lands. The `s` rendition
+    /// is the one the grid drew, so it is already decoded and shows in a frame;
+    /// `m` is sharper but the NAS renders it on first use, so it comes second.
+    /// A video's poster is already `m` and it has nothing to climb.
+    private func placeholderPaths(_ photo: Photo) -> [String] {
+        guard !photo.isVideo else { return [] }
+        return [photo.thumbPath(.s, client), photo.thumbPath(.m, client)].compactMap { $0 }
     }
 
     // MARK: - The bar

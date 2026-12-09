@@ -75,18 +75,6 @@ struct FnOSClient {
         return try await send(req)
     }
 
-    func raw(_ path: String, _ query: [(String, String)] = []) async throws -> Data {
-        guard let url = url(path, query) else { throw FnOSError.badURL }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue(Signer.authx(path: path, query: query), forHTTPHeaderField: "authx")
-        req.setValue(cookie, forHTTPHeaderField: "Cookie")
-        let (data, resp) = try await session.data(for: req)
-        guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
-        guard http.statusCode == 200 else { throw http.statusCode == 401 ? FnOSError.unauthorized : FnOSError.http(http.statusCode) }
-        return data
-    }
-
     // MARK: - Writes
     //
     // A POST is signed the same way as a GET except that the payload hash is
@@ -174,7 +162,37 @@ struct FnOSClient {
 
     func originalPath(_ p: Photo) -> String { "\(streamBase)/api/v1/stream/v/\(p.id)" }
 
-    func imageData(_ path: String) async throws -> Data { try await raw(path) }
+    func imageData(_ path: String) async throws -> Data {
+        try await imageData(path: path, onProgress: nil)
+    }
+
+    /// The bytes of one stream, reported while they arrive.
+    ///
+    /// A cold original is not a slow transfer, it is a slow first byte: the NAS
+    /// renders the `o` rendition when it is first asked for (12.15 s for an
+    /// 8.4 MB RAW preview, 0.56 s warm). `data(for:)` says nothing until the
+    /// last byte, so the viewer could not tell "rendering" from "stuck". A
+    /// download task reports each chunk, and writing to a file rather than
+    /// growing a `Data` in memory is what keeps that report free.
+    func imageData(
+        path: String,
+        onProgress: (@MainActor (Int64, Int64) -> Void)?
+    ) async throws -> Data {
+        guard let url = url(path) else { throw FnOSError.badURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue(Signer.authx(path: path), forHTTPHeaderField: "authx")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        // The task delegate is the only way to see `didWriteData`; the session's
+        // own delegate (`HostTrust`) still answers the certificate challenge.
+        let (file, resp) = try await session.download(for: req, delegate: ByteProgress(onProgress))
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let http = resp as? HTTPURLResponse else { throw FnOSError.http(-1) }
+        guard http.statusCode == 200 else {
+            throw http.statusCode == 401 ? FnOSError.unauthorized : FnOSError.http(http.statusCode)
+        }
+        return try Data(contentsOf: file)
+    }
 
     /// A byte range kept in the shape it was asked for.
     ///
@@ -467,4 +485,41 @@ final class HostTrust: NSObject, URLSessionDelegate {
         }
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
+}
+
+/// Reports how much of a download has arrived, at about 10 Hz.
+///
+/// `URLSession` calls this from its own queue, one message per received chunk —
+/// far more than a progress bar can use. Throttling here rather than in the view
+/// keeps the rate in one place, and hopping to the main actor means the caller
+/// can drive the view's own state without knowing this is not main-actor code.
+private final class ByteProgress: NSObject, URLSessionDownloadDelegate {
+    private let report: (@MainActor (Int64, Int64) -> Void)?
+    /// Nanoseconds of the last report. Zero on the first chunk, so that one goes
+    /// out at once and the bar has a value instead of an empty track.
+    private var lastReport: UInt64 = 0
+
+    init(_ report: (@MainActor (Int64, Int64) -> Void)?) {
+        self.report = report
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        // A server that sends no length (-1) leaves the caller nothing to fill,
+        // so it keeps the bar it already has rather than resetting it.
+        guard let report, totalBytesExpectedToWrite > 0 else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now &- lastReport >= 100_000_000 else { return }
+        lastReport = now
+        Task { @MainActor in report(totalBytesWritten, totalBytesExpectedToWrite) }
+    }
+
+    /// Empty on purpose: `download(for:delegate:)` hands the finished file back
+    /// to `FnOSClient`, so this half of the protocol has no work to do.
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
 }
