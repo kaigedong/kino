@@ -215,9 +215,14 @@ struct ViewerScreen: View {
                     // 右下角那枚「12月7日 周日 · 1 / 29」会被压在玻璃底下——两种
                     // 字号叠在一起，谁也读不清（1080p 截图里很明显）。常显是设置里
                     // 的选择，所以它不消失，只是让位。
+                    //
+                    // 168 是给单行条量的（126 高 + 44 底边距）。视频条现在是两行、
+                    // 184 高（20 + 按钮 86 + 28 + 时间行 30 + 20），同一个数会把计数
+                    // 塞进玻璃里，所以视频给 236：条顶 228，留 8 点缝。照片条没变高，
+                    // 就还用 168——两种条同一个槽位，但高度不一样，按各自的高度抬。
                     .padding(.horizontal, 32)
                     .padding(.top, 32)
-                    .padding(.bottom, barOpen ? 168 : 32)
+                    .padding(.bottom, barOpen ? (photo.isVideo ? 236 : 168) : 32)
                     .animation(.easeOut(duration: 0.16), value: barOpen)
                 }
                 .allowsHitTesting(false)
@@ -475,45 +480,62 @@ struct ViewerScreen: View {
     /// remote already does, and — the moment the bar took the presses — left and
     /// right stopped scrubbing. That is why the actions join the bar only in the
     /// state the person asked for with the second ↓.
+    ///
+    /// The shape is two rows, and it is the shape every player the person
+    /// already knows has: what the clip is and what can be done to it on top,
+    /// one track under it. It was a single row before — play glyph, name, a
+    /// 280pt track, a read-out, then the buttons — and that row read as a status
+    /// bar with a gauge in it: four things competing for one line, and a track
+    /// short enough that a 2:26 clip moved it in visible steps rather than as a
+    /// playhead. Bringing the buttons up onto their own row is what buys the
+    /// track the whole width of the glass, which is the point of a transport.
     private func videoBar(_ photo: Photo) -> some View {
-        HStack(spacing: 20) {
-            Image(systemName: playPauseSymbol)
-                .font(.system(size: 21, weight: .semibold))
-                .frame(width: 26)
+        // 28, not 14: `.card` 的高亮底盘要比按钮自己的框往外长一圈（实测上下各约 17pt），
+        // 而这条的第二行就是进度轨。间距按"按钮之间"量出来的数会让聚焦的「收藏」把
+        // 底盘压到轨道上——1080p 截图里正好看到右边那截轨道钻进底盘底下。28 才留出
+        // 底盘下的 11 点净空，是"两行"而不是"两行叠着"。
+        VStack(alignment: .leading, spacing: 28) {
+            HStack(spacing: 20) {
+                Image(systemName: playPauseSymbol)
+                    .font(.system(size: 21, weight: .semibold))
+                    .frame(width: 26)
 
-            Text(photo.fileName ?? "—")
-                .font(TVTheme.body.weight(.semibold))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 200, alignment: .leading)
+                Text(photo.fileName ?? "—")
+                    .font(TVTheme.body.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    // 名字给个上限而不是吃剩余空间：这一行右边是按钮，名字一长
+                    // 就把「↓ 操作」挤到玻璃外面去。中段省略号让它自己决定砍哪里。
+                    .frame(maxWidth: 320, alignment: .leading)
 
-            progressTrack
+                Spacer(minLength: 24)
 
-            Text("\(Self.clock(elapsed)) / \(Self.clock(duration))")
-                .font(TVTheme.meta)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+                // The second ↓ is not a secret. The bar says what it does, and
+                // once the highlight is in it the same row says how to get back
+                // out. Parked immediately left of the buttons rather than after
+                // the name: the row has a lot of glass between the two now, and
+                // a hint stranded in the middle of it belongs to nothing.
+                Text(barInActions ? "↑ 返回" : "↓ 操作 · ← → \(settings.seekStep) 秒")
+                    .font(TVTheme.small)
+                    // 从 tertiary 提到 secondary：这句话挪到了右边的按钮旁边，
+                    // 而右边这块玻璃正对着画面里最亮的部分（地板、白墙），19pt 的
+                    // 三级灰压上去等于没写。它仍然是这条里最弱的一行——比时间码
+                    // 弱一档就够了，不需要弱到读不出来。
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: 210, alignment: .trailing)
 
-            // The second ↓ is not a secret. The bar says what it does, and once
-            // the highlight is in it the same line says how to get back out.
-            // 短，是为了不被按钮吃掉：这一行右边就是两颗 152pt 的按钮，而
-            // SwiftUI 不会替你缩 Text。action 态只留「返回」——按钮就在旁边、
-            // 而且已经高亮了一颗，再写「← → 选择」是重复。
-            Text(barInActions ? "↑ 返回" : "↓ 操作 · ← → \(settings.seekStep) 秒")
-                .font(TVTheme.small)
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .frame(width: 210, alignment: .trailing)
+                barActionCluster(photo)
+            }
 
-            barActionCluster(photo)
+            timeRow
         }
         .padding(.horizontal, 26)
         .padding(.vertical, 20)
-        // Bounded rather than the full 16:9 width: a row that runs edge to edge
-        // reads as a system banner rather than as this picture's transport. The
-        // cap is also what keeps the two buttons on a 1080p screen: the file
-        // name truncates in the middle, the progress track gives up its width
-        // first, and neither can push the buttons off the glass.
+        // Bounded rather than the full 16:9 width: a plate that runs edge to
+        // edge reads as a system banner rather than as this picture's transport.
+        // The cap is what keeps the buttons on a 1080p screen; the track is the
+        // one thing here allowed to take every point the cap leaves it.
         .frame(maxWidth: 1400)
         .kinoGlass(TVTheme.rCard)
         // In the scrub state the bar is still a read-out, and a read-out is not
@@ -524,22 +546,71 @@ struct ViewerScreen: View {
         .accessibilityLabel(Text("\(photo.fileName ?? "视频")，\(Self.clock(elapsed))，共 \(Self.clock(duration))"))
     }
 
+    /// The bottom row of a video's bar: where the clip is, and the track that
+    /// says it at a glance.
+    ///
+    /// The two clocks are pinned to a fixed width so the track's ends do not
+    /// breathe as the numbers roll — `0:09` and `0:10` are the same length in a
+    /// monospaced face but `9:59` and `10:00` are not, and a bar whose left edge
+    /// jumps once a minute looks like it is being redrawn. 92 is `1:02:03`
+    /// (the longest thing `clock` returns) plus a hair, so the widest clip a
+    /// home video library has still fits. The track is the only flexible child,
+    /// so it absorbs the whole difference and nothing else in the card can be
+    /// pushed out by it.
+    private var timeRow: some View {
+        HStack(spacing: 16) {
+            Text(Self.clock(elapsed))
+                .frame(width: 92, alignment: .leading)
+
+            progressTrack
+
+            Text(Self.clock(duration))
+                .frame(width: 92, alignment: .trailing)
+        }
+        .font(TVTheme.meta)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+    }
+
+    /// One line, the whole width of the glass, with the playhead drawn on it.
+    ///
+    /// The fixed 280pt capsule this replaces was set that wide to keep the
+    /// single row from overflowing, and the price was a progress read-out too
+    /// short to say anything: at 2:26 the filled part moved in jumps you could
+    /// count. Now that the buttons have a row of their own there is nothing to
+    /// overflow, so the track takes the width and `maxWidth: .infinity` is safe
+    /// again — it is the one child in the row allowed to stretch, and it is
+    /// doing exactly that job.
+    ///
+    /// The knob is not decoration: at three metres a 6pt fill boundary on a
+    /// dark photograph is hard to find, and a dot at the playhead is the thing
+    /// the eye locks onto. It is part of the read-out and not a control: this
+    /// row takes no press in either state — the buttons above it are the only
+    /// things on the bar that ever do.
     private var progressTrack: some View {
-        Capsule()
-            .fill(.white.opacity(0.18))
-            .frame(height: 7)
-            // 固定宽，不再吃剩余空间：`maxWidth: .infinity` 让整行变成"能伸不能缩"，
-            // 一旦别的子视图比我估的宽，多出来的部分不是压缩而是溢出，结果就是
-            // 「↑ 返回」跑到「收藏」底下（1080p 截图里看到左边被吃掉一块）。定宽
-            // 之后整行的宽度是算出来的，不会再挤。
-            .frame(width: 280)
-            .overlay(alignment: .leading) {
-                GeometryReader { geo in
-                    Capsule()
-                        .fill(.white.opacity(0.9))
-                        .frame(width: max(4, geo.size.width * progress))
-                }
+        GeometryReader { geo in
+            let width = geo.size.width
+            let filled = max(6, width * progress)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(.white.opacity(0.18))
+                    .frame(height: 6)
+                Capsule()
+                    .fill(.white.opacity(0.92))
+                    .frame(width: filled, height: 6)
+                Circle()
+                    .fill(.white)
+                    .frame(width: 13, height: 13)
+                    // Clamped to the ends: at 0 the dot would hang over the left
+                    // corner, and at the end of a clip it would overhang the cap.
+                    .offset(x: min(max(0, filled - 6.5), max(0, width - 13)))
             }
+        }
+        // The track is 6pt; the row needs the knob's 13. The extra eight points
+        // of height are what keep the dot from being clipped and from dragging
+        // the row's baseline around.
+        .frame(height: 14)
+        .frame(maxWidth: .infinity)
     }
 
     private var playPauseSymbol: String {
