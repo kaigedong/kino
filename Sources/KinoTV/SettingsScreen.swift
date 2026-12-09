@@ -312,7 +312,7 @@ struct SettingsScreen: View {
                                                                  countStyle: .memory)
         case .server: return client.base.absoluteString
         case .account: return account
-        case .switchAccount: return ""
+        case .switchAccount: return serverAddress
         case .signOut: return ""
         case .version:
             return Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
@@ -322,6 +322,17 @@ struct SettingsScreen: View {
     }
 
     private static func onOff(_ on: Bool) -> String { on ? "开" : "关" }
+
+    /// 当前服务器 as `host:port`, e.g. `10.147.20.x:5667`.
+    ///
+    /// 服务器地址 above spells out the whole URL; this row says which server the
+    /// screen it opens would leave, in the two fields that screen asks for. No
+    /// host to read is answered with nothing rather than with a made-up one.
+    private var serverAddress: String {
+        guard let host = client.base.host, !host.isEmpty else { return "" }
+        guard let port = client.base.port else { return host }
+        return "\(host):\(port)"
+    }
 
     /// What 具体对象 says it is set to. 未选择 is an honest state — 场景 selected and
     /// nothing picked yet shows an empty slideshow, not 全部.
