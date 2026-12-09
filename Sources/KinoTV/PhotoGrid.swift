@@ -538,19 +538,19 @@ struct PhotoListScreen: View {
                         if let onBack {
                             BackChip(action: onBack)
                         }
-                        // The funnel leads, for the same reason as the
-                        // timeline's: a control in the row's far corner is
-                        // reachable only from the tile under it, and a narrowed
-                        // list can be one tile wide. Here it sits over the first
-                        // column, which every row has.
-                        if canFilter {
-                            HeaderButton(symbol: FilterRail.symbol, label: "筛选",
-                                         key: funnelKey, action: { railOpen = true })
-                        }
                         SectionHeader(
                             title: title,
                             subtitle: shownSubtitle.map { $0.isEmpty ? "" : $0 },
                             compact: true)
+                        // A filter lives behind Play/Pause. The hint is a label,
+                        // not a button: the header control was never reachable by
+                        // an arrow press, and a visible control the remote cannot
+                        // land on is a fake entry. Same rule as the timeline's.
+                        if canFilter {
+                            Text("播放键筛选")
+                                .font(TVTheme.small)
+                                .foregroundStyle(.quaternary)
+                        }
                         Spacer(minLength: 0)
                     }
                     .padding(.top, TVTheme.topPadding)
