@@ -59,6 +59,64 @@ final class TimelineStore {
     /// once would be a thousand requests before the first picture appears.
     private var photosByDay: [String: [Photo]] = [:]
 
+    /// Runs fetched for the rail, keyed by scope, type and generation.
+    private var narrowedRuns: [String: [Photo]] = [:]
+
+    /// The types the library holds, from the server's own media counts.
+    ///
+    /// A type the library has none of is a row that can only come back empty, so
+    /// the rail must not draw it — and the only count the app has without asking
+    /// for each list one by one is `media_category/list`, which the 分类 tab
+    /// already reads. A failed lookup offers every type rather than none: losing
+    /// the control is worse than a row that turns out to be empty.
+    private var knownTypes: [PhotoTypeFilter]?
+
+    func availableTypes() async -> [PhotoTypeFilter] {
+        if let knownTypes { return knownTypes }
+        guard let client else { return PhotoTypeFilter.allCases }
+        let categories = (try? await client.mediaCategories()) ?? []
+        guard !categories.isEmpty else { return PhotoTypeFilter.allCases }
+        // The numbers are the web app's own map: 1 photo, 2 video, 3 live photo,
+        // 5 raw. The rest (gif, panorama, screenshot) have no row in the rail.
+        let typeOf: [Int: PhotoTypeFilter] = [1: .photo, 2: .video, 3: .live, 5: .raw]
+        let present = categories.compactMap { category -> PhotoTypeFilter? in
+            guard category.count > 0, let type = typeOf[category.category] else { return nil }
+            return type
+        }
+        let types = PhotoTypeFilter.allCases.filter { $0 == .all || present.contains($0) }
+        knownTypes = types
+        return types
+    }
+
+    /// The timeline narrowed by the rail.
+    ///
+    /// This is a fetch, not a filter over what the timeline already holds. Every
+    /// filter parameter on `gallery/getList` is accepted and ignored — a `视频`
+    /// row answered from the days already loaded would show the videos of four
+    /// days and call it the library. `search/results` is the only endpoint that
+    /// really narrows, and it is the one the 媒体类型 screen already uses.
+    ///
+    /// 收藏 is the exception: it arrives whole in one request, so narrowing it in
+    /// memory is complete rather than partial.
+    func narrowedPhotos(scope: PhotoScope, type: PhotoTypeFilter) async -> [Photo] {
+        guard let client else { return [] }
+        let key = "\(scope.rawValue)|\(type.rawValue)|\(generation)"
+        if let cached = narrowedRuns[key] { return cached }
+
+        var list: [Photo] = []
+        if scope == .favorites {
+            // The same call the 收藏 screen made, so the two agree on what is in
+            // there. The server caps the page, and 收藏 is small.
+            list = ((try? await client.gallery(limit: 500, favoritesOnly: true))?.list) ?? []
+            if type != .all { list = list.filter { type.matches($0) } }
+        } else if let token = type.fileTypeToken {
+            list = ((try? await client.search(
+                filters: [.init(name: "file_type", value: token)]))?.list) ?? []
+        }
+        narrowedRuns[key] = list
+        return list
+    }
+
     /// The one entry point the app calls at launch.
     ///
     /// A saved sign-in is restored here, before the sign-in screen is drawn, so
@@ -102,6 +160,7 @@ final class TimelineStore {
         guard let client else { return }
         phase = .loading
         photosByDay = [:]
+        narrowedRuns = [:]
         generation += 1
         do {
             let page = try await client.galleryTimeline()
@@ -130,6 +189,7 @@ final class TimelineStore {
     func refresh() async {
         guard let client else { return }
         photosByDay = [:]
+        narrowedRuns = [:]
         generation += 1
         do {
             let page = try await client.galleryTimeline()

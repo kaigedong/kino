@@ -408,8 +408,8 @@ struct PhotoListScreen: View {
     /// by day and can be narrowed to one type. False only where that would be
     /// two controls for one list.
     var dated = true
-    /// False for a screen that is already one type (a media type): a 视频 chip
-    /// on the 视频 screen is a control that cannot do anything.
+    /// False for a screen that is already one type (a media type): a 视频 row on
+    /// the 视频 screen is a control that cannot do anything.
     var filterable = true
     /// Nil at a tab root; set on a pushed screen. Menu is handled by the tab bar
     /// that owns the route; this is the on-screen chip and its only job is to
@@ -417,46 +417,90 @@ struct PhotoListScreen: View {
     var onBack: (() -> Void)?
 
     @Environment(FocusRelay.self) private var relay
+    /// What the rail is set to. `@State` on purpose: every list keeps its own
+    /// narrowing, so a type chosen in an album does not follow the person into
+    /// the next album or back to the timeline.
+    @State private var filter: PhotoTypeFilter = .all
+    /// 范围 is not offered on a pushed list — it would mean "leave this album" —
+    /// so this only exists to give the rail's binding somewhere to write.
+    @State private var scope: PhotoScope = .all
+    @State private var railOpen = false
+
+    private var funnelKey: String { "rail:\(group)" }
+
+    /// Only the types this list actually holds. A row that would come back empty
+    /// is a dead end, so `PhotoTypeFilter.present` does not draw it.
+    private var types: [PhotoTypeFilter] { PhotoTypeFilter.present(in: photos) }
+
+    private var canFilter: Bool {
+        filterable && FilterRail.offers(types: types, scope: nil)
+    }
+
+    /// The count beside the title says how many the list holds; once the rail has
+    /// narrowed it, the number that matters is what is on screen. Replacing the
+    /// total keeps the line from claiming 1,699 items over a dozen videos.
+    private var shownSubtitle: String? {
+        guard filter != .all else { return subtitle }
+        let count = photos.filter { filter.matches($0) }.count
+        return "\(filter.title) \(count)"
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
-                // Menu is the way back, and the tab bar answers it from
-                // anywhere. This row is the way back that is *visible*: a screen
-                // whose list came back empty has nothing to put the highlight
-                // on, and a page with no focus and no clue looks frozen. The
-                // chip and the title share one line, so the title costs the
-                // grid the chip's 56pt instead of a stacked header's 100.
-                HStack(alignment: .center, spacing: 22) {
-                    if let onBack {
-                        BackChip(action: onBack)
+        FilterRailLayer(open: $railOpen, scope: nil,
+                        chosenScope: $scope, chosenType: $filter,
+                        types: types, funnelKey: funnelKey,
+                        gridTarget: .cell(group: group, index: 0)) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
+                    // Menu is the way back, and the tab bar answers it from
+                    // anywhere. This row is the way back that is *visible*: a
+                    // screen whose list came back empty has nothing to put the
+                    // highlight on, and a page with no focus and no clue looks
+                    // frozen. The chip and the title share one line, so the
+                    // title costs the grid the chip's 56pt instead of a stacked
+                    // header's 100.
+                    HStack(alignment: .center, spacing: 22) {
+                        if let onBack {
+                            BackChip(action: onBack)
+                        }
+                        // The funnel leads, for the same reason as the
+                        // timeline's: a control in the row's far corner is
+                        // reachable only from the tile under it, and a narrowed
+                        // list can be one tile wide. Here it sits over the first
+                        // column, which every row has.
+                        if canFilter {
+                            HeaderButton(symbol: FilterRail.symbol, label: "筛选",
+                                         key: funnelKey, action: { railOpen = true })
+                        }
+                        SectionHeader(
+                            title: title,
+                            subtitle: shownSubtitle.map { $0.isEmpty ? "" : $0 },
+                            compact: true)
+                        Spacer(minLength: 0)
                     }
-                    SectionHeader(title: title,
-                                  subtitle: subtitle.map { $0.isEmpty ? "" : $0 },
-                                  compact: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, TVTheme.topPadding)
+                    .padding(.top, TVTheme.topPadding)
 
-                if photos.isEmpty {
-                    if loading {
-                        ProgressView().padding(.top, 60)
+                    if photos.isEmpty {
+                        if loading {
+                            ProgressView().padding(.top, 60)
+                        } else {
+                            Text(emptyText)
+                                .font(TVTheme.body)
+                                .foregroundStyle(.tertiary)
+                                .padding(.top, 40)
+                        }
+                    } else if dated {
+                        DatedPhotoList(photos: photos, client: client, group: group,
+                                       filter: filter, emptyText: narrowedEmptyText,
+                                       onOpen: onOpen)
                     } else {
-                        Text(emptyText)
-                            .font(TVTheme.body)
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 40)
+                        PhotoGrid(photos: photos, client: client, group: group, onOpen: onOpen)
                     }
-                } else if dated {
-                    DatedPhotoList(photos: photos, client: client, group: group,
-                                   filterable: filterable, onOpen: onOpen)
-                } else {
-                    PhotoGrid(photos: photos, client: client, group: group, onOpen: onOpen)
                 }
+                .padding(.horizontal, TVTheme.gutter)
+                .padding(.bottom, 60)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, TVTheme.gutter)
-            .padding(.bottom, 60)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear {
             // Focus belongs on the first photograph of a screen that was just
@@ -466,8 +510,17 @@ struct PhotoListScreen: View {
             relay.focus(.cell(group: group, index: 0))
         }
         .onExitCommand {
+            // The rail answers Menu first when it is up and closes one turn
+            // later, so this press is still the rail's business and must not
+            // also leave the screen.
+            guard !railOpen else { return }
             if let onBack { onBack() }
         }
+    }
+
+    /// What a narrowed list says when nothing matches.
+    private var narrowedEmptyText: String {
+        "没有\(filter.title)"
     }
 }
 
