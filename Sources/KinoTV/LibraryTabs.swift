@@ -57,13 +57,15 @@ enum TVRoute: Equatable {
     }
 }
 
-/// The six places an Apple TV app is allowed to have. Everything the Mac has in
-/// a sidebar is either one of these or a row inside one of them.
+/// The seven places an Apple TV app is allowed to have. Everything the Mac has
+/// in a sidebar is either one of these or a row inside one of them.
 ///
-/// 设置 is last, where every tvOS app puts it and where the remote reaches it with
-/// one press of right from 回收站.
+/// 设置 was last while there were six. 搜索 joins it at the end: a search box is
+/// a utility rather than a place in the library, and appending it keeps every
+/// existing section where the remote already expects it — six tabs in the bar
+/// were muscle memory before this one existed.
 enum TVTab: String, CaseIterable, Identifiable {
-    case photos, albums, people, categories, trash, settings
+    case photos, albums, people, categories, trash, settings, search
 
     var id: String { rawValue }
 
@@ -75,6 +77,7 @@ enum TVTab: String, CaseIterable, Identifiable {
         case .categories: return "分类"
         case .trash: return "回收站"
         case .settings: return "设置"
+        case .search: return "搜索"
         }
     }
 
@@ -86,11 +89,12 @@ enum TVTab: String, CaseIterable, Identifiable {
         case .categories: return "square.grid.2x2"
         case .trash: return "trash"
         case .settings: return "gearshape"
+        case .search: return "magnifyingglass"
         }
     }
 }
 
-/// The tab bar. One window, six sections, and the viewer on top of all of it.
+/// The tab bar. One window, seven sections, and the viewer on top of all of it.
 struct LibraryTabs: View {
     let client: FnOSClient
     let months: [MonthSection]
@@ -122,8 +126,13 @@ struct LibraryTabs: View {
     /// Debug builds only, like the `KINO_*` hooks on the Mac.
     private static var startingTab: TVTab {
         #if DEBUG
-        if let raw = ProcessInfo.processInfo.environment["KINO_TAB"],
+        let env = ProcessInfo.processInfo.environment
+        if let raw = env["KINO_TAB"],
            let tab = TVTab(rawValue: raw) { return tab }
+        // A prefilled search is only useful on the search tab, so asking for one
+        // is also asking for the tab. Verified: `KINO_SEARCH=婚礼` alone lands on
+        // 搜索 with the query running.
+        if let prefilled = env["KINO_SEARCH"], !prefilled.isEmpty { return .search }
         #endif
         return .photos
     }
@@ -174,6 +183,15 @@ struct LibraryTabs: View {
             SettingsScreen(client: client, onSignOut: onSignOut)
                 .tabItem { Label(TVTab.settings.title, systemImage: TVTab.settings.symbol) }
                 .tag(TVTab.settings)
+
+            SearchScreen(client: client,
+                         onOpen: onOpen,
+                         // Menu on the 搜索 tab. The screen clears the field and
+                         // asks for this; the section belongs to the tab bar, so
+                         // this is the only place that can move it.
+                         onExit: { selection = .photos })
+                .tabItem { Label(TVTab.search.title, systemImage: TVTab.search.symbol) }
+                .tag(TVTab.search)
         }
         // Any button counts as someone being there. These handlers do not
         // consume the press; the focus engine has already dealt with it.
