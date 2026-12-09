@@ -26,4 +26,23 @@ enum DebugSession {
         guard let url = URL(string: base), url.host != nil else { return nil }
         return FnOSClient(base: url, cookie: cookie)
     }
+
+    #if DEBUG
+    /// The same session, handed out by 登录 instead of at launch.
+    ///
+    /// 设置 → 账户 → 切换账号 / 服务器 has to be checked against a real library,
+    /// and the real sign-in needs the fnOS password: `NativeLogin` encrypts it
+    /// into a websocket envelope, so there is no way to fake a *credential* here,
+    /// only the session a successful one would have produced. With
+    /// `KINO_SWITCH_LOGIN=1` the form's address is taken and the cookie comes
+    /// from `KINO_COOKIE`, which makes the app's own side of the switch — the
+    /// adopt, the sheet closing, the tabs surviving — what the run measures.
+    /// Simulator only: the .ipa passes no debug flag.
+    static func switchLogin(base: URL) -> FnOSClient? {
+        let env = ProcessInfo.processInfo.environment
+        guard env["KINO_SWITCH_LOGIN"] == "1",
+              let cookie = env["KINO_COOKIE"], !cookie.isEmpty else { return nil }
+        return FnOSClient(base: base, cookie: cookie)
+    }
+    #endif
 }

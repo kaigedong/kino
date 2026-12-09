@@ -25,6 +25,17 @@ enum SignInService {
         guard let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
             throw Failure.badAddress
         }
+        #if DEBUG
+        // Verification aid, simulator build only (the .ipa is compiled without
+        // DEBUG, and a television has no environment to set anyway). fnOS has no
+        // HTTP login to fake: the handshake is a websocket that encrypts the
+        // password, so proving 切换账号 end to end needs a password this machine
+        // does not have. The hook hands back the session the run already
+        // launched with, on the address the form asked for, which is enough to
+        // exercise the app's own post-login wiring: adopt without taking the tab
+        // bar down.
+        if let injected = DebugSession.switchLogin(base: url) { return injected }
+        #endif
         let session = try await NativeLogin.signIn(
             base: url,
             account: account.trimmingCharacters(in: .whitespacesAndNewlines),

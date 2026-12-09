@@ -16,6 +16,10 @@ struct RootView: View {
     /// Set by 设置 → 账户 → 退出登录. The library is taken off screen and the
     /// sign-in screen drawn in its place; see `signOut`.
     @State private var signingOut = false
+    /// Set by 设置 → 账户 → 切换账号 / 服务器. The sign-in screen is drawn over the
+    /// library instead of in place of it, so 取消 leaves the session it covers
+    /// exactly as it was: closing the flag is the whole of "cancel".
+    @State private var switchingAccount = false
 
     var body: some View {
         ZStack {
@@ -28,9 +32,11 @@ struct RootView: View {
             // Nothing behind the viewer may answer a press. While a photograph
             // is open the library is covered, so a highlight that wandered
             // there would be invisible focus: presses would open a different
-            // photograph underneath the one on screen.
+            // photograph underneath the one on screen. The same goes for the
+            // sign-in screen a switch draws: a highlight left on the tab bar
+            // would take the presses meant for the form.
             content
-                .disabled(viewer != nil)
+                .disabled(viewer != nil || switchingAccount)
                 .environment(relay)
 
             // Bound to a new name on purpose: shadowing the `viewer` property
@@ -56,6 +62,17 @@ struct RootView: View {
                 )
                 .zIndex(10)
             }
+
+            if switchingAccount {
+                ZStack {
+                    // Washes the library out and eats the presses that land
+                    // beside the form.
+                    Color.black.opacity(0.6)
+                        .ignoresSafeArea()
+                    SignInView(onClose: { switchingAccount = false })
+                }
+                .zIndex(20)
+            }
         }
         // One instance for the window: a grid writes it, a viewer falling back to
         // it and the backdrop under both read it, and it must not be rebuilt
@@ -71,6 +88,13 @@ struct RootView: View {
             // The backdrop needs a session to fetch its renditions with, and the
             // store is what holds one. Signing out takes it away; signing in
             // again hands over a new one.
+            ambience.client = store.client
+        }
+        .onChange(of: store.generation) { _, _ in
+            // 切换账号 replaces the client under a library that is already on
+            // screen, so the phase stays `.ready` and the hook above never runs:
+            // without this the backdrop would keep fetching its renditions with
+            // the session that just left.
             ambience.client = store.client
         }
         .task {
@@ -146,7 +170,9 @@ struct RootView: View {
                         dayCount: store.dayCount,
                         viewerOpen: viewer != nil,
                         onOpen: { open($0) },
-                        onSignOut: signOut
+                        onSignOut: signOut,
+                        switchingAccount: switchingAccount,
+                        onSwitchAccount: { switchingAccount = true }
                     )
                 }
 
