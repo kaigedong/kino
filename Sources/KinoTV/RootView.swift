@@ -9,6 +9,9 @@ struct RootView: View {
     /// end is the opened screen's business, not this one's.
     @State private var viewer: ViewerRequest?
     @State private var relay = FocusRelay()
+    /// Set by 设置 → 账户 → 退出登录. The library is taken off screen and the
+    /// sign-in screen drawn in its place; see `signOut`.
+    @State private var signingOut = false
 
     var body: some View {
         ZStack {
@@ -45,6 +48,14 @@ struct RootView: View {
                 )
                 .zIndex(10)
             }
+        }
+        .onChange(of: store.phase) { _, phase in
+            // Signing in again is what takes the sign-in screen away: `SignInView`
+            // hands the new client to the store, and the store leaves `.ready` on
+            // the way in. A failure lands on `.failed`, which is a screen with a
+            // 重试 button — better than sitting on a sign-in form that has already
+            // worked.
+            if phase != .ready { signingOut = false }
         }
         .task {
             #if DEBUG
@@ -97,30 +108,54 @@ struct RootView: View {
 
     @ViewBuilder
     private var content: some View {
-        switch store.phase {
-        case .signedOut:
+        if signingOut {
             SignInView()
+        } else {
+            switch store.phase {
+            case .signedOut:
+                SignInView()
 
-        case .loading:
-            VStack(spacing: 16) {
-                ProgressView()
-                Text("正在读取时间轴…").font(TVTheme.body).foregroundStyle(.secondary)
+            case .loading:
+                VStack(spacing: 16) {
+                    ProgressView()
+                    Text("正在读取时间轴…").font(TVTheme.body).foregroundStyle(.secondary)
+                }
+
+            case .ready:
+                if let client = store.client {
+                    LibraryTabs(
+                        client: client,
+                        months: store.months,
+                        dayCount: store.dayCount,
+                        viewerOpen: viewer != nil,
+                        onOpen: { open($0) },
+                        onSignOut: signOut
+                    )
+                }
+
+            case let .failed(message):
+                FailureView(message: message) { Task { await store.reload() } }
             }
-
-        case .ready:
-            if let client = store.client {
-                LibraryTabs(
-                    client: client,
-                    months: store.months,
-                    dayCount: store.dayCount,
-                    viewerOpen: viewer != nil,
-                    onOpen: { open($0) }
-                )
-            }
-
-        case let .failed(message):
-            FailureView(message: message) { Task { await store.reload() } }
         }
+    }
+
+    /// 设置 → 账户 → 退出登录.
+    ///
+    /// The vault is cleared, so the next launch has nothing to sign in with and
+    /// opens on the sign-in screen — which is the same state `.signedOut` names.
+    /// The in-memory session goes with the library: `RootView` stops drawing
+    /// `LibraryTabs`, and the store's client, month list and day cache are only
+    /// reachable from there.
+    ///
+    /// `TimelineStore.phase` itself cannot be reset from here — its setter is
+    /// private to that type — and that file is being edited on another branch this
+    /// round, so the screen is decided by this flag instead. `SignInView` calls
+    /// `store.adopt`, which rebuilds client, months and cache for whoever signs in
+    /// next, so nothing stale survives into the next session.
+    private func signOut() {
+        SessionVault.clear()
+        viewer = nil
+        signingOut = true
     }
 }
 

@@ -1,0 +1,401 @@
+import SwiftUI
+
+/// 设置: the handful of decisions this app leaves to its owner.
+///
+/// A grouped list rather than a grid: a person reads these once, looks for one
+/// they remember, and leaves. Each row states its current value, so the screen
+/// answers "what did I set this to" without opening anything. Select either flips
+/// the value (开/关) or opens a small layer of choices; there is no 应用 button,
+/// because a setting that needs confirming is a form and this is a television.
+///
+/// What is deliberately not here, and why. These are design decisions, not
+/// preferences, and a switch for each of them would make the picture worse:
+///
+/// - 字体大小. The type scale is set for three metres (see `TVTheme`); a person
+///   who shrinks it gets a screen that only they can read.
+/// - 信息条一行. The video bar is one read-out row precisely so ← → keep
+///   scrubbing; two rows would put buttons back under the highlight.
+/// - 视频长按动作层. The long press is how a video reaches 收藏 and 删除 without
+///   giving up the bar's arrow keys.
+/// - 时间线分组，类型 chips. The calendar is the shape of a photo library.
+///
+/// Two rows from the plan are missing because the thing they would switch does not
+/// exist in this build: 沉浸背景 and 模糊强度. There is no backdrop behind the
+/// viewer and no blurred material of ours to make lighter or heavier, so a row
+/// here would be a switch wired to nothing — a fake entry, which this app does not
+/// ship. They go in when the immersive background itself does.
+///
+/// RAW decoding has no row either: tvOS has no RAW decoder, so the server's
+/// transcoded original is the only path that works (task-3 measured it).
+struct SettingsScreen: View {
+    let client: FnOSClient
+    /// 退出登录. `RootView` owns it: it is the view that can take the library away
+    /// and put the sign-in screen back.
+    let onSignOut: () -> Void
+
+    @Environment(AppSettings.self) private var settings
+
+    @FocusState private var focus: Row?
+    /// The row whose choices are open, and the focus inside that layer. Only one
+    /// layer at a time, and the list behind it is disabled while it is up — the
+    /// same rule the recycle bin's question follows, for the same reason: a
+    /// highlight left behind a layer eats the press meant for the layer.
+    @State private var choosing: Row?
+    @FocusState private var choiceFocus: String?
+    @State private var notice: String?
+    /// Read from the keychain once, on appear: `SessionVault.load` is a SecItem
+    /// call, not something to do while drawing a row.
+    @State private var account = "—"
+
+    // MARK: - The rows
+
+    /// Every row, in the order the screen draws them. One enum so the groups, the
+    /// values and the presses cannot disagree about what exists.
+    private enum Row: String, Hashable {
+        case columns
+        case counter
+        case seek
+        case autoplayVideo
+        case autoplayLive
+        case carousel
+        case carouselIdle
+        case carouselLandscape
+        case carouselFit
+        case prefetch
+        case clearCache
+        case server
+        case account
+        case signOut
+        case version
+        case build
+
+        var title: String {
+            switch self {
+            case .columns: return "每行照片数"
+            case .counter: return "位置计数"
+            case .seek: return "快进步长"
+            case .autoplayVideo: return "视频自动播放"
+            case .autoplayLive: return "实况照片自动播放"
+            case .carousel: return "轮播"
+            case .carouselIdle: return "闲置进入"
+            case .carouselLandscape: return "优先横图"
+            case .carouselFit: return "画面"
+            case .prefetch: return "原图预热"
+            case .clearCache: return "清除图片缓存"
+            case .server: return "服务器地址"
+            case .account: return "账号"
+            case .signOut: return "退出登录"
+            case .version: return "版本号"
+            case .build: return "构建号"
+            }
+        }
+
+        /// Select opens a layer of choices instead of flipping the value.
+        var isChoice: Bool {
+            switch self {
+            case .columns, .counter, .seek, .carouselIdle, .carouselFit: return true
+            default: return false
+            }
+        }
+
+        /// Shown, but not focusable: a row that reports and cannot be changed. A
+        /// focusable row that does nothing when pressed is a control that lies.
+        var isReadOnly: Bool {
+            switch self {
+            case .server, .account, .version, .build: return true
+            default: return false
+            }
+        }
+    }
+
+    private static let groups: [(title: String, rows: [Row])] = [
+        ("外观", [.columns]),
+        ("浏览", [.counter, .seek]),
+        ("播放", [.autoplayVideo, .autoplayLive]),
+        ("轮播", [.carousel, .carouselIdle, .carouselLandscape, .carouselFit]),
+        ("加载", [.prefetch, .clearCache]),
+        ("账户", [.server, .account, .signOut]),
+        // 服务器 lives in 账户, where a person looking for the address looks. Said
+        // once: two rows with the same string on one page reads as a bug.
+        ("关于", [.version, .build]),
+    ]
+
+    var body: some View {
+        ZStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    Text("设置")
+                        .font(TVTheme.listTitle)
+                        .padding(.top, TVTheme.topPadding)
+
+                    ForEach(Self.groups, id: \.title) { group in
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(group.title)
+                                .font(TVTheme.meta)
+                                .foregroundStyle(.secondary)
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(group.rows.enumerated()), id: \.element) { index, row in
+                                    if index > 0 {
+                                        Rectangle()
+                                            .fill(.white.opacity(0.08))
+                                            .frame(height: 1)
+                                            .padding(.horizontal, 20)
+                                    }
+                                    rowView(row)
+                                }
+                            }
+                            .padding(.vertical, 8)
+                            .kinoGlass(TVTheme.rCard)
+                        }
+                    }
+                }
+                // A full-width row on a 1648pt content width leaves a person
+                // looking from the label at one edge to its value at the other.
+                .frame(maxWidth: 1040, alignment: .leading)
+                .padding(.horizontal, TVTheme.gutter)
+                .padding(.bottom, 60)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // Nothing behind the choice layer may take focus or a press.
+            .disabled(choosing != nil)
+
+            if choosing != nil {
+                choiceLayer
+            }
+
+            if let notice {
+                VStack {
+                    Text(notice)
+                        .font(TVTheme.meta)
+                        .padding(.horizontal, 20).padding(.vertical, 11)
+                        .background(.black.opacity(0.6), in: .capsule)
+                        .padding(.top, 44)
+                    Spacer(minLength: 0)
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: choosing != nil)
+        .animation(.easeOut(duration: 0.2), value: notice)
+        .task {
+            account = SessionVault.load()?.account ?? "—"
+        }
+    }
+
+    // MARK: - One row
+
+    @ViewBuilder
+    private func rowView(_ row: Row) -> some View {
+        if row.isReadOnly {
+            // Not a button on purpose: see `Row.isReadOnly`.
+            rowLabel(row)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 14)
+        } else {
+            Button {
+                activate(row)
+            } label: {
+                rowLabel(row)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 14)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.card)
+            .focused($focus, equals: row)
+            .accessibilityLabel(Text("\(row.title)，\(value(row))"))
+        }
+    }
+
+    private func rowLabel(_ row: Row) -> some View {
+        HStack(spacing: 20) {
+            Text(row.title).font(TVTheme.body)
+            Spacer(minLength: 12)
+            Text(value(row))
+                .font(TVTheme.meta)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            // The chevron is the only hint that select opens something rather
+            // than flipping what is already shown.
+            if row.isChoice {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// What the row says it is set to. Every value here comes from the model, so
+    /// the row cannot claim something the app is not doing.
+    private func value(_ row: Row) -> String {
+        switch row {
+        case .columns: return "\(settings.columns) 张"
+        case .counter: return settings.counterMode.title
+        case .seek: return "\(settings.seekStep) 秒"
+        case .autoplayVideo: return Self.onOff(settings.autoplayVideo)
+        case .autoplayLive: return Self.onOff(settings.autoplayLive)
+        case .carousel: return Self.onOff(settings.carouselEnabled)
+        case .carouselIdle: return "\(settings.carouselIdleMinutes) 分钟"
+        case .carouselLandscape: return Self.onOff(settings.carouselPrefersLandscape)
+        case .carouselFit: return settings.carouselFit.title
+        case .prefetch: return Self.onOff(settings.prefetchOriginals)
+        case .clearCache:
+            let bytes = RemoteImages.shared.loadedBytes
+            return bytes == 0 ? "空" : ByteCountFormatter.string(fromByteCount: Int64(bytes),
+                                                                 countStyle: .memory)
+        case .server: return client.base.absoluteString
+        case .account: return account
+        case .signOut: return ""
+        case .version:
+            return Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+        case .build:
+            return Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "—"
+        }
+    }
+
+    private static func onOff(_ on: Bool) -> String { on ? "开" : "关" }
+
+    // MARK: - Presses
+
+    private func activate(_ row: Row) {
+        switch row {
+        case .columns, .counter, .seek, .carouselIdle, .carouselFit:
+            choosing = row
+            // Asked for in the pass after the layer exists: a request made in the
+            // same update that creates it is dropped by the focus engine. The same
+            // race, and the same fix, as the viewer's bar.
+            DispatchQueue.main.async { choiceFocus = currentID(row) }
+
+        case .autoplayVideo: settings.autoplayVideo.toggle()
+        case .autoplayLive: settings.autoplayLive.toggle()
+        case .carousel: settings.carouselEnabled.toggle()
+        case .carouselLandscape: settings.carouselPrefersLandscape.toggle()
+        case .prefetch: settings.prefetchOriginals.toggle()
+
+        case .clearCache:
+            RemoteImages.shared.clear()
+            // The row's own value changes with it, so the banner is only saying
+            // the press landed.
+            show("已清除图片缓存")
+
+        case .signOut:
+            onSignOut()
+
+        case .server, .account, .version, .build:
+            break
+        }
+    }
+
+    private func show(_ text: String) {
+        notice = text
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if notice == text { notice = nil }
+        }
+    }
+
+    // MARK: - The choice layer
+
+    private struct Option: Identifiable {
+        let id: String
+        let title: String
+    }
+
+    private func options(_ row: Row) -> [Option] {
+        switch row {
+        case .columns:
+            return AppSettings.columnChoices.map { Option(id: "\($0)", title: "\($0) 张") }
+        case .counter:
+            return AppSettings.CounterMode.allCases.map { Option(id: $0.rawValue, title: $0.title) }
+        case .seek:
+            return AppSettings.seekChoices.map { Option(id: "\($0)", title: "\($0) 秒") }
+        case .carouselIdle:
+            return AppSettings.idleChoices.map { Option(id: "\($0)", title: "\($0) 分钟") }
+        case .carouselFit:
+            return AppSettings.CarouselFit.allCases.map { Option(id: $0.rawValue, title: $0.title) }
+        default:
+            return []
+        }
+    }
+
+    /// Which option the row is currently on, as the same string the options use.
+    private func currentID(_ row: Row) -> String {
+        switch row {
+        case .columns: return "\(settings.columns)"
+        case .counter: return settings.counterMode.rawValue
+        case .seek: return "\(settings.seekStep)"
+        case .carouselIdle: return "\(settings.carouselIdleMinutes)"
+        case .carouselFit: return settings.carouselFit.rawValue
+        default: return ""
+        }
+    }
+
+    private func apply(_ row: Row, _ id: String) {
+        switch row {
+        case .columns: settings.columns = Int(id) ?? settings.columns
+        case .counter: settings.counterMode = AppSettings.CounterMode(rawValue: id) ?? settings.counterMode
+        case .seek: settings.seekStep = Int(id) ?? settings.seekStep
+        case .carouselIdle: settings.carouselIdleMinutes = Int(id) ?? settings.carouselIdleMinutes
+        case .carouselFit: settings.carouselFit = AppSettings.CarouselFit(rawValue: id) ?? settings.carouselFit
+        default: break
+        }
+    }
+
+    private var choiceLayer: some View {
+        ZStack {
+            // Eats presses that land beside the card, so nothing underneath reacts.
+            Color.black.opacity(0.55)
+                .ignoresSafeArea()
+                .onTapGesture(perform: closeChoices)
+
+            VStack(spacing: 26) {
+                if let choosing {
+                    Text(choosing.title)
+                        .font(TVTheme.title)
+
+                    VStack(spacing: 12) {
+                        ForEach(options(choosing)) { option in
+                            Button {
+                                apply(choosing, option.id)
+                                closeChoices()
+                            } label: {
+                                HStack(spacing: 14) {
+                                    Text(option.title)
+                                        .font(TVTheme.body.weight(.semibold))
+                                    Spacer(minLength: 0)
+                                    if option.id == currentID(choosing) {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 20, weight: .semibold))
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                                .frame(width: 340, height: 62, alignment: .leading)
+                            }
+                            .buttonStyle(.card)
+                            .focused($choiceFocus, equals: option.id)
+                        }
+                    }
+                }
+            }
+            // Room for the focus platter, which the card style draws outside the
+            // button's own frame and would otherwise spill over the glass edge.
+            .padding(.horizontal, 48)
+            .padding(.vertical, 36)
+            .kinoGlass(TVTheme.rWindow)
+        }
+        .onExitCommand(perform: closeChoices)
+    }
+
+    private func closeChoices() {
+        guard let row = choosing else { return }
+        choiceFocus = nil
+        choosing = nil
+        notice = nil
+        // The list was disabled while the layer was up, so focus does not come
+        // back on its own; without this the highlight is on nothing and the remote
+        // looks dead.
+        DispatchQueue.main.async { focus = row }
+    }
+}

@@ -5,7 +5,8 @@ import SwiftUI
 ///
 /// The remote model, which is the whole design:
 ///
-///     ← →   step through the day; with a video's bar open, jump ten seconds
+///     ← →   step through the day; with a video's bar open, jump the seek step
+///           (10 or 30 seconds, 设置 → 浏览 → 快进步长)
 ///     ↓     reveal the bar
 ///     ↑     dismiss the bar
 ///     click play or pause a video, replay a Live Photo's motion, or press the
@@ -25,6 +26,7 @@ struct ViewerScreen: View {
     let onClose: (_ position: Int, _ deleted: Bool) -> Void
 
     @Environment(TimelineStore.self) private var store
+    @Environment(AppSettings.self) private var settings
 
     @State private var photos: [Photo]
     @State private var index: Int
@@ -98,6 +100,17 @@ struct ViewerScreen: View {
         return "\(label) · \(position)"
     }
 
+    /// What the counter does after the first two seconds.
+    ///
+    /// 常显 (the default) leaves `3 / 29` in the corner for as long as the
+    /// photograph is open; 自动淡出 is the fade this viewer shipped with. The bar
+    /// still hides it in `fade` mode — a bar that states the position makes the
+    /// corner repeat itself — and leaves it in `always` mode, which is what
+    /// "always" has to mean.
+    private var hintShown: Bool {
+        settings.counterMode == .always || (hintVisible && !barOpen)
+    }
+
     /// Whether the picture gives up its brightness to the bar. Only a still does:
     /// see `openBar` for why a video's bar never holds the focus.
     private var dimsForBar: Bool {
@@ -159,7 +172,7 @@ struct ViewerScreen: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 14).padding(.vertical, 7)
                             .background(.black.opacity(0.35), in: .capsule)
-                            .opacity(hintVisible && !barOpen ? 1 : 0)
+                            .opacity(hintShown ? 1 : 0)
                             .animation(.easeOut(duration: 0.5), value: hintVisible)
                     }
                     .padding(32)
@@ -386,7 +399,7 @@ struct ViewerScreen: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
 
-            Text("← → 10 秒")
+            Text("← → \(settings.seekStep) 秒")
                 .font(TVTheme.meta)
                 .foregroundStyle(.tertiary)
         }
@@ -502,9 +515,9 @@ struct ViewerScreen: View {
             // they still walk to the neighbouring photograph, which is the only
             // way out of a video that is not worth watching to the end.
             case .left:
-                if barOpen { seek(by: -10) } else { step(-1) }
+                if barOpen { seek(by: -Double(settings.seekStep)) } else { step(-1) }
             case .right:
-                if barOpen { seek(by: 10) } else { step(1) }
+                if barOpen { seek(by: Double(settings.seekStep)) } else { step(1) }
             default: break
             }
             return
@@ -575,8 +588,14 @@ struct ViewerScreen: View {
 
     private func primaryAction() {
         guard let photo else { return }
-        if photo.isVideo { toggleVideo() }
+        if photo.isVideo { primeOrToggle(photo) }
         else if photo.isLivePhoto { playMotionOnce() }
+    }
+
+    /// A press that means "move" when nothing has been built yet: with autoplay
+    /// off there is no player, so the press starts one instead of toggling air.
+    private func primeOrToggle(_ photo: Photo) {
+        if player == nil { beginPlayback(photo) } else { toggleVideo() }
     }
 
     /// A short press on the picture: a video pauses, and a still has nothing to
@@ -584,7 +603,7 @@ struct ViewerScreen: View {
     private func tapOnSurface() {
         guard let photo, photo.isVideo, !confirmingDelete, !videoActionsOpen else { return }
         openBar()
-        toggleVideo()
+        primeOrToggle(photo)
     }
 
     private func perform(_ action: BarAction) {
@@ -761,9 +780,10 @@ struct ViewerScreen: View {
         }
     }
 
-    /// Ten seconds, clamped to the clip. The read-out is moved here rather than
-    /// waiting for the poll: at half a second per tick, a jump would otherwise
-    /// look as though the press had done nothing.
+    /// The seek step (10 or 30 seconds, see `AppSettings.seekStep`), clamped to
+    /// the clip. The read-out is moved here rather than waiting for the poll: at
+    /// half a second per tick, a jump would otherwise look as though the press had
+    /// done nothing.
     private func seek(by seconds: Double) {
         guard let player else { return }
         let end = player.currentItem?.duration.seconds ?? .nan
@@ -803,7 +823,17 @@ struct ViewerScreen: View {
     private func startPlaybackIfNeeded() {
         guard let photo else { return }
         guard photo.isVideo || photo.isLivePhoto else { return }
+        // Two switches, because a clip and a Live Photo's motion are two
+        // different things to want. Off means the picture waits for a press: the
+        // player is built then (`primePlayback`), not here, so nothing is
+        // buffered behind a still that was never asked to move.
+        let autoplay = photo.isVideo ? settings.autoplayVideo : settings.autoplayLive
+        guard autoplay else { return }
+        beginPlayback(photo)
+    }
 
+    /// Builds the player for the photograph on screen and starts it.
+    private func beginPlayback(_ photo: Photo) {
         let proxy = proxy ?? StreamProxy(client: client)
         guard proxy.start() else { return }
         self.proxy = proxy
@@ -865,8 +895,14 @@ struct ViewerScreen: View {
     }
 
     private func playMotionOnce() {
-        guard let player, let photo else { return }
-        if photo.isVideo { toggleVideo(); return }
+        guard let photo else { return }
+        if photo.isVideo { primeOrToggle(photo); return }
+        // 实况照片自动播放 关 leaves no player behind; 重播动态 is the press that
+        // asks for one.
+        guard let player else {
+            beginPlayback(photo)
+            return
+        }
         withAnimation(.easeOut(duration: 0.18)) { playingVideoPart = true }
         player.seek(to: .zero)
         player.play()

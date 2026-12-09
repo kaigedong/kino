@@ -1,0 +1,156 @@
+import Foundation
+import Observation
+
+/// The handful of decisions a person is allowed to make.
+///
+/// Everything here was a constant before this file existed, and every default is
+/// that constant, so a build whose owner never opens 设置 behaves like the build
+/// that had no settings screen at all. The one exception is deliberate and is
+/// written down where it lives: the position counter starts always-on, which is
+/// the behaviour that was asked for, not the one that shipped.
+///
+/// Where it is stored: `UserDefaults`. A sideloaded tvOS build loses its container
+/// on the next install — `SessionVault` keeps the password in the keychain for
+/// exactly that reason — but this screen only promises to survive a relaunch, and
+/// `UserDefaults` does. None of these values is a secret, so nothing here belongs
+/// in the keychain.
+@MainActor
+@Observable
+final class AppSettings {
+
+    /// 位置计数. `always` keeps the counter on screen; `fade` is the two-second
+    /// fade the viewer had before this setting existed.
+    enum CounterMode: String, CaseIterable, Identifiable {
+        case always, fade
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .always: return "常显"
+            case .fade: return "自动淡出"
+            }
+        }
+    }
+
+    /// 轮播画面. `fit` shows the whole photograph and lives with black pillars
+    /// beside an upright one; `fill` covers the screen and crops.
+    enum CarouselFit: String, CaseIterable, Identifiable {
+        case fit, fill
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .fit: return "完整"
+            case .fill: return "填满"
+            }
+        }
+    }
+
+    /// What the pickers offer. The model owns the list so the screen's options and
+    /// the value that gets stored cannot drift apart.
+    static let columnChoices = [4, 5, 6, 7]
+    static let seekChoices = [10, 30]
+    static let idleChoices = [3, 5, 10]
+
+    // Reading happened in `init`, so the observers below never fire for a value
+    // that came out of the defaults: a property set inside its own initializer
+    // does not call `didSet`, which is what keeps a launch from writing the
+    // defaults back over themselves.
+    var columns: Int {
+        didSet { defaults.set(columns, forKey: Key.columns) }
+    }
+
+    var counterMode: CounterMode {
+        didSet { defaults.set(counterMode.rawValue, forKey: Key.counterMode) }
+    }
+
+    /// How far ← → jump in a video whose bar is open.
+    var seekStep: Int {
+        didSet { defaults.set(seekStep, forKey: Key.seekStep) }
+    }
+
+    var autoplayVideo: Bool {
+        didSet { defaults.set(autoplayVideo, forKey: Key.autoplayVideo) }
+    }
+
+    var autoplayLive: Bool {
+        didSet { defaults.set(autoplayLive, forKey: Key.autoplayLive) }
+    }
+
+    var carouselEnabled: Bool {
+        didSet { defaults.set(carouselEnabled, forKey: Key.carouselEnabled) }
+    }
+
+    var carouselIdleMinutes: Int {
+        didSet { defaults.set(carouselIdleMinutes, forKey: Key.carouselIdleMinutes) }
+    }
+
+    var carouselPrefersLandscape: Bool {
+        didSet { defaults.set(carouselPrefersLandscape, forKey: Key.carouselPrefersLandscape) }
+    }
+
+    var carouselFit: CarouselFit {
+        didSet { defaults.set(carouselFit.rawValue, forKey: Key.carouselFit) }
+    }
+
+    /// Load a tile's original from the NAS when the highlight lands on it, so the
+    /// viewer opens on a warm picture. Off means the original is fetched when it
+    /// is actually opened, which is slower but quieter on the NAS.
+    var prefetchOriginals: Bool {
+        didSet { defaults.set(prefetchOriginals, forKey: Key.prefetchOriginals) }
+    }
+
+    private let defaults: UserDefaults
+
+    private enum Key {
+        static let columns = "settings.columns"
+        static let counterMode = "settings.counter"
+        static let seekStep = "settings.seek"
+        static let autoplayVideo = "settings.autoplayVideo"
+        static let autoplayLive = "settings.autoplayLive"
+        static let carouselEnabled = "settings.carousel"
+        static let carouselIdleMinutes = "settings.carouselIdle"
+        static let carouselPrefersLandscape = "settings.carouselLandscape"
+        static let carouselFit = "settings.carouselFit"
+        static let prefetchOriginals = "settings.prefetch"
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+
+        // A stored value that is no longer one of the choices — an older build's,
+        // or one written by hand — falls back to the nearest legal value instead
+        // of producing a grid with nine columns.
+        columns = Self.nearest(defaults.object(forKey: Key.columns) as? Int,
+                               in: Self.columnChoices, fallback: 6)
+        // Read from the raw string, not `integer(forKey:)`: an absent key is 0,
+        // and 0 is not a mode.
+        counterMode = (defaults.string(forKey: Key.counterMode)
+                        .flatMap(CounterMode.init(rawValue:))) ?? .always
+        seekStep = Self.nearest(defaults.object(forKey: Key.seekStep) as? Int,
+                                in: Self.seekChoices, fallback: 10)
+
+        // `object(forKey:) as? Bool` rather than `bool(forKey:)`, for the same
+        // reason: absent must read as the default, not as false.
+        autoplayVideo = (defaults.object(forKey: Key.autoplayVideo) as? Bool) ?? true
+        autoplayLive = (defaults.object(forKey: Key.autoplayLive) as? Bool) ?? true
+
+        carouselEnabled = (defaults.object(forKey: Key.carouselEnabled) as? Bool) ?? true
+        carouselIdleMinutes = Self.nearest(defaults.object(forKey: Key.carouselIdleMinutes) as? Int,
+                                           in: Self.idleChoices, fallback: 5)
+        carouselPrefersLandscape =
+            (defaults.object(forKey: Key.carouselPrefersLandscape) as? Bool) ?? true
+        carouselFit = (defaults.string(forKey: Key.carouselFit)
+                        .flatMap(CarouselFit.init(rawValue:))) ?? .fit
+        prefetchOriginals = (defaults.object(forKey: Key.prefetchOriginals) as? Bool) ?? true
+    }
+
+    /// The closest legal value, so a stale or hand-written number still yields a
+    /// sane screen.
+    private static func nearest(_ stored: Int?, in choices: [Int], fallback: Int) -> Int {
+        guard let stored else { return fallback }
+        return choices.min(by: { abs($0 - stored) < abs($1 - stored) }) ?? fallback
+    }
+}

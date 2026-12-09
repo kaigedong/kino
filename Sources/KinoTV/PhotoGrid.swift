@@ -9,6 +9,10 @@ struct PhotoTile: View {
     /// The cell, square. A photograph grid derives this from its own width (see
     /// `PhotoGrid`); the walls of cards keep the fixed `TVTheme.tile`.
     var size: CGFloat = TVTheme.tile
+    /// How much bigger or smaller than the tile it was drawn for this one is.
+    /// A 34pt badge on a 211pt tile is a speck in the corner; on a 391pt tile it
+    /// is a stamp. The badge rides the tile instead of keeping its old size.
+    var badgeScale: CGFloat = 1
 
     var body: some View {
         RemoteImage(path: photo.thumbPath(.s, client), client: client)
@@ -27,11 +31,11 @@ struct PhotoTile: View {
         ZStack {
             Circle().fill(.black.opacity(0.55))
             Image(systemName: symbol)
-                .font(.system(size: TVTheme.badgeGlyph, weight: .semibold))
+                .font(.system(size: TVTheme.badgeGlyph * badgeScale, weight: .semibold))
                 .foregroundStyle(.white)
         }
-        .frame(width: 34, height: 34)
-        .padding(9)
+        .frame(width: 34 * badgeScale, height: 34 * badgeScale)
+        .padding(9 * badgeScale)
     }
 }
 
@@ -121,17 +125,17 @@ struct PhotoGrid: View {
     var pageList: [Photo]?
     let onOpen: ([Photo], Int) -> Void
 
-    /// How many photographs stand in a row.
+    /// How many photographs stand in a row, from 设置 → 外观 → 每行照片数.
     ///
-    /// Six, not "as many 190pt cells as fit", which is what this was: on a
-    /// 1920-wide screen that came out at seven 190pt tiles with 300pt of empty
-    /// canvas beside them. The tile is now the content width with the gaps
-    /// taken out, divided by this, so changing the number resizes the grid
-    /// instead of resizing the hole it sits in. A local constant until
-    /// `AppSettings.columns` lands; that setting becomes this line and nothing
-    /// else.
-    static let columnCount = 6
-
+    /// Not "as many 190pt cells as fit", which is what this was: on a 1920-wide
+    /// screen that came out at seven 190pt tiles with 300pt of empty canvas beside
+    /// them. The tile is the content width with the gaps taken out, divided by the
+    /// column count, so changing the number resizes the grid instead of resizing
+    /// the hole it sits in. Every `PhotoGrid` in the app reads this, which is what
+    /// makes the setting apply to the timeline, the favourites, an album, a person,
+    /// a scene and a growth album at once. The walls of cards (`CoverWall`) are
+    /// not photographs in a row and keep `TVTheme.tile`.
+    @Environment(AppSettings.self) private var settings
     @Environment(FocusRelay.self) private var relay
     @FocusState private var focus: Int?
     /// The position this grid last put the highlight on. A delete shrinks the
@@ -144,18 +148,30 @@ struct PhotoGrid: View {
     /// the content width the grid is actually handed.
     @State private var width: CGFloat = 0
 
-    /// (content width - the gaps) / columns. Six columns of 1920-wide screen
-    /// come out near 250pt; the old fixed 190 left a third of the content width
-    /// empty beside the last tile of every row.
+    /// (content width - the gaps) / columns: 1808 and six columns is the 278pt
+    /// this formula gives on paper, but the width that arrives here is measured,
+    /// and the measured content width is 1648 — the tvOS tab bar keeps a safe area
+    /// on both sides — so six columns is really 251pt. The old fixed 190 left a
+    /// third of the content width empty beside the last tile of every row.
     private var tile: CGFloat {
         guard width > 0 else { return TVTheme.tile }
-        let gaps = TVTheme.tileGap * CGFloat(Self.columnCount - 1)
-        return (width - gaps) / CGFloat(Self.columnCount)
+        let gaps = TVTheme.tileGap * CGFloat(settings.columns - 1)
+        return (width - gaps) / CGFloat(settings.columns)
     }
 
     private var columns: [GridItem] {
         Array(repeating: GridItem(.fixed(tile), spacing: TVTheme.tileGap),
-              count: Self.columnCount)
+              count: settings.columns)
+    }
+
+    /// The tile the badge was drawn for: six columns on the content width this app
+    /// actually gets. A tile is square, so one dimension is enough to say how much
+    /// of the drawn size a badge should keep.
+    private static let badgeBaselineTile: CGFloat = 251
+
+    private var badgeScale: CGFloat {
+        guard width > 0 else { return 1 }
+        return tile / Self.badgeBaselineTile
     }
 
     var body: some View {
@@ -164,7 +180,8 @@ struct PhotoGrid: View {
                 Button {
                     onOpen(pageList ?? photos, indexOffset + position)
                 } label: {
-                    PhotoTile(photo: photo, client: client, size: tile)
+                    PhotoTile(photo: photo, client: client, size: tile,
+                              badgeScale: badgeScale)
                 }
                 .buttonStyle(.card)
                 .focused($focus, equals: position)
@@ -175,6 +192,7 @@ struct PhotoGrid: View {
         .onChange(of: relay.pending) { _, _ in restoreFocus() }
         .onChange(of: focus) { _, now in
             if let now { highlighted = now }
+            prefetchOriginal(at: now)
         }
         .onChange(of: photos.count) { before, now in
             restoreFocus()
@@ -190,6 +208,20 @@ struct PhotoGrid: View {
                 focus = min(position, photos.count - 1)
             }
         }
+    }
+
+    /// 原图预热: the tile the highlight is resting on is the one most likely to be
+    /// opened, so its original is fetched now, while nothing is waiting for it.
+    /// This is the tile's job and not the viewer's — by the time the viewer opens,
+    /// the original it needs is either in the cache or late.
+    ///
+    /// A RAW original is a NAS-side render of ten seconds and eight megabytes, so
+    /// this is a switch and not a law (设置 → 加载 → 原图预热).
+    private func prefetchOriginal(at position: Int?) {
+        guard settings.prefetchOriginals,
+              let position, photos.indices.contains(position),
+              let path = photos[position].thumbPath(.o, client) else { return }
+        RemoteImages.shared.prefetch(path, client: client)
     }
 
     private func restoreFocus() {

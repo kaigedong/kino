@@ -8,11 +8,21 @@ import UIKit
 /// on `NSImage` and AppKit, which tvOS does not have. The shape is deliberately
 /// the same, so the two read as one codebase.
 @MainActor
+@Observable
 final class RemoteImages {
     static let shared = RemoteImages()
 
-    private let cache = NSCache<NSString, UIImage>()
-    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    @ObservationIgnored private let cache = NSCache<NSString, UIImage>()
+    @ObservationIgnored private var inFlight: [String: Task<(image: UIImage, cost: Int)?, Never>] = [:]
+
+    /// What has been handed to the cache since the last clear, in bytes.
+    ///
+    /// `NSCache` counts nothing and reports nothing, so this is an upper bound:
+    /// a thumbnail it dropped under memory pressure is still counted here. That is
+    /// the honest number to show beside 清除图片缓存 — it says how much this
+    /// session has loaded, which is what a person is trying to get rid of, and it
+    /// can only be too big, never too small.
+    private(set) var loadedBytes = 0
 
     private init() {
         // A day of thumbnails plus the few originals the viewer has visited.
@@ -21,6 +31,24 @@ final class RemoteImages {
     }
 
     func cached(_ path: String) -> UIImage? { cache.object(forKey: path as NSString) }
+
+    /// Throws away every decoded picture, and the count that was showing how many
+    /// there were.
+    func clear() {
+        cache.removeAllObjects()
+        loadedBytes = 0
+    }
+
+    /// Fetches a rendition nobody is waiting for yet.
+    ///
+    /// The viewer wants a tile's original the moment that tile is opened; loading
+    /// it while the highlight is merely resting on it is what turns that press
+    /// into a warm picture. Cheap to call repeatedly: a path already decoded or
+    /// already downloading is left alone.
+    func prefetch(_ path: String, client: FnOSClient) {
+        guard cache.object(forKey: path as NSString) == nil, inFlight[path] == nil else { return }
+        Task { _ = await image(path, client: client) }
+    }
 
     /// Both stages of a two-stage load come through here, keyed by their own
     /// path, so the thumbnail the grid already decoded is a cache hit in the
@@ -34,9 +62,9 @@ final class RemoteImages {
         // A cell asking for the same picture as the viewer joins the download
         // already running instead of starting a second one. The joiner gets no
         // progress: the one caller that shows it owns the first request.
-        if let running = inFlight[path] { return await running.value }
+        if let running = inFlight[path] { return await running.value?.image }
 
-        let task = Task<UIImage?, Never> { [cache] in
+        let task = Task<(image: UIImage, cost: Int)?, Never> { [cache] in
             guard let data = try? await client.imageData(path: path, onProgress: onProgress) else { return nil }
             // Decoding is done off the main actor: an original can be several
             // thousand pixels wide, and decoding it inline stalls the focus
@@ -46,12 +74,15 @@ final class RemoteImages {
             }.value
             guard let decoded else { return nil }
             cache.setObject(decoded, forKey: path as NSString, cost: data.count)
-            return decoded
+            return (decoded, data.count)
         }
         inFlight[path] = task
         let result = await task.value
         inFlight[path] = nil
-        return result
+        // Only the caller that started the download counts it: a joiner would
+        // otherwise add the same bytes a second time.
+        if let result { loadedBytes += result.cost }
+        return result?.image
     }
 }
 

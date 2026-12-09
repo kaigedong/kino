@@ -57,10 +57,13 @@ enum TVRoute: Equatable {
     }
 }
 
-/// The five places an Apple TV app is allowed to have. Everything the Mac has in
+/// The six places an Apple TV app is allowed to have. Everything the Mac has in
 /// a sidebar is either one of these or a row inside one of them.
+///
+/// 设置 is last, where every tvOS app puts it and where the remote reaches it with
+/// one press of right from 回收站.
 enum TVTab: String, CaseIterable, Identifiable {
-    case photos, albums, people, categories, trash
+    case photos, albums, people, categories, trash, settings
 
     var id: String { rawValue }
 
@@ -71,6 +74,7 @@ enum TVTab: String, CaseIterable, Identifiable {
         case .people: return "人物"
         case .categories: return "分类"
         case .trash: return "回收站"
+        case .settings: return "设置"
         }
     }
 
@@ -81,11 +85,12 @@ enum TVTab: String, CaseIterable, Identifiable {
         case .people: return "person.crop.circle"
         case .categories: return "square.grid.2x2"
         case .trash: return "trash"
+        case .settings: return "gearshape"
         }
     }
 }
 
-/// The tab bar. One window, five sections, and the viewer on top of all of it.
+/// The tab bar. One window, six sections, and the viewer on top of all of it.
 struct LibraryTabs: View {
     let client: FnOSClient
     let months: [MonthSection]
@@ -94,9 +99,13 @@ struct LibraryTabs: View {
     /// start on top of someone who is looking at something.
     let viewerOpen: Bool
     let onOpen: (ViewerRequest) -> Void
+    /// 设置 → 账户 → 退出登录. Owned by `RootView`, which is the only view that can
+    /// take the library away and put the sign-in screen in its place.
+    let onSignOut: () -> Void
 
     @Environment(TimelineStore.self) private var store
     @Environment(FocusRelay.self) private var relay
+    @Environment(AppSettings.self) private var settings
     @State private var selection: TVTab = Self.startingTab
     @State private var carousel = false
     /// Last time a remote button was seen. The slideshow enters after five
@@ -119,21 +128,29 @@ struct LibraryTabs: View {
         return .photos
     }
 
-    /// How long the app waits before showing the slideshow. Also a verification
-    /// aid: `KINO_IDLE=100000` keeps it out of the way of a scripted run, and a
-    /// small value makes the idle path testable without waiting five minutes.
-    private static var idleSeconds: TimeInterval {
+    /// How long the app waits before showing the slideshow: 设置 → 轮播 → 闲置进入.
+    ///
+    /// `KINO_IDLE` still wins, because that is a verification aid rather than a
+    /// preference: `KINO_IDLE=100000` keeps the slideshow out of the way of a
+    /// scripted run, and a small value makes the idle path testable without
+    /// waiting five minutes.
+    private var idleSeconds: TimeInterval {
         #if DEBUG
         if let raw = ProcessInfo.processInfo.environment["KINO_IDLE"],
            let seconds = TimeInterval(raw) { return seconds }
         #endif
-        return 300
+        return TimeInterval(settings.carouselIdleMinutes * 60)
     }
 
     var body: some View {
         TabView(selection: $selection) {
             PhotosTab(client: client, months: months, dayCount: dayCount,
                       route: $route, pop: pop, onOpen: onOpen,
+                      // 轮播 开/关. Off takes the entry away as well as the idle
+                      // entry: the blue 轮播 chip row is a shortcut to a switched
+                      // off feature, and a control that opens something the person
+                      // just turned off is a dead control.
+                      showsCarousel: settings.carouselEnabled,
                       onCarousel: { carousel = true })
                 .tabItem { Label(TVTab.photos.title, systemImage: TVTab.photos.symbol) }
                 .tag(TVTab.photos)
@@ -153,6 +170,10 @@ struct LibraryTabs: View {
             TrashTab(client: client, onOpen: onOpen)
                 .tabItem { Label(TVTab.trash.title, systemImage: TVTab.trash.symbol) }
                 .tag(TVTab.trash)
+
+            SettingsScreen(client: client, onSignOut: onSignOut)
+                .tabItem { Label(TVTab.settings.title, systemImage: TVTab.settings.symbol) }
+                .tag(TVTab.settings)
         }
         // Any button counts as someone being there. These handlers do not
         // consume the press; the focus engine has already dealt with it.
@@ -182,14 +203,18 @@ struct LibraryTabs: View {
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
-                guard !carousel, !viewerOpen, route == nil else { continue }
-                if Date().timeIntervalSince(lastInput) > Self.idleSeconds {
+                guard !carousel, !viewerOpen, route == nil, settings.carouselEnabled else {
+                    continue
+                }
+                if Date().timeIntervalSince(lastInput) > idleSeconds {
                     carousel = true
                 }
             }
         }
         .fullScreenCover(isPresented: $carousel) {
-            CarouselScreen(deck: CarouselDeck(store: store), client: client) {
+            CarouselScreen(deck: CarouselDeck(store: store,
+                                              prefersLandscape: settings.carouselPrefersLandscape),
+                           client: client) {
                 carousel = false
                 lastInput = Date()
                 // The slideshow can be entered by the idle timer rather than by
@@ -227,6 +252,8 @@ private struct PhotosTab: View {
     @Binding var route: TVRoute?
     let pop: () -> Void
     let onOpen: (ViewerRequest) -> Void
+    /// False while 设置 → 轮播 → 轮播 is off: no idle entry, no header entry.
+    let showsCarousel: Bool
     let onCarousel: () -> Void
 
     @Environment(TimelineStore.self) private var store
@@ -246,10 +273,10 @@ private struct PhotosTab: View {
                 months: months,
                 client: client,
                 dayCount: dayCount,
-                trailing: AnyView(
-                    HeaderButton(symbol: "play.rectangle.on.rectangle", label: "轮播",
-                                 key: "shortcut:carousel", action: onCarousel)
-                ),
+                trailing: showsCarousel
+                    ? AnyView(HeaderButton(symbol: "play.rectangle.on.rectangle", label: "轮播",
+                                           key: "shortcut:carousel", action: onCarousel))
+                    : nil,
                 onOpen: { photos, index, day in
                     // A walker, not a captured day: the viewer slides from one
                     // day into the next and has to remember where it is.

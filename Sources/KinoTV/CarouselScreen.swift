@@ -6,7 +6,9 @@ import SwiftUI
 /// The library is 1,500 days deep. Walking it in order would show a single
 /// afternoon for an hour, so the days are sampled evenly across the timeline and
 /// each visit prefers a landscape photograph — a slideshow of upright phone
-/// shots on a 16:9 screen is mostly black.
+/// shots on a 16:9 screen is mostly black. That preference is a setting
+/// (设置 → 轮播 → 优先横图), so a person who would rather see every frame of a day
+/// in the order it was taken can have that.
 @MainActor
 @Observable
 final class CarouselDeck {
@@ -19,8 +21,13 @@ final class CarouselDeck {
     /// different years, few enough that one photograph never repeats on a pass.
     private let samples = 48
 
-    init(store: TimelineStore) {
+    /// Whether a day is asked for a landscape frame before any of its other
+    /// photographs. See `next()`.
+    private let prefersLandscape: Bool
+
+    init(store: TimelineStore, prefersLandscape: Bool = true) {
         self.store = store
+        self.prefersLandscape = prefersLandscape
         days = Self.sampleDays(store.months, samples: samples)
     }
 
@@ -35,6 +42,14 @@ final class CarouselDeck {
             let day = days[(cursor + attempt) % days.count]
             let photos = await store.photos(for: day)
             guard !photos.isEmpty else { continue }
+            // With 优先横图 off there is nothing to prefer: every photograph of
+            // the day is a candidate, in the order it was taken.
+            guard prefersLandscape else {
+                let at = (photoCursor[day.id] ?? 0) % photos.count
+                photoCursor[day.id] = at + 1
+                cursor = (cursor + attempt + 1) % days.count
+                return (photos[at], day.title)
+            }
             let landscape = photos.filter { ($0.width ?? 0) > ($0.height ?? 0) }
             if landscape.isEmpty {
                 if upright == nil { upright = (photos[0], day.title) }
@@ -66,6 +81,11 @@ struct CarouselScreen: View {
     let client: FnOSClient
     let onExit: () -> Void
 
+    /// 完整 or 填满 (设置 → 轮播 → 画面). The photograph used to be shown whole,
+    /// pillars and all, which is still the default: cropping somebody's upright
+    /// frame is a decision about their composition.
+    @Environment(AppSettings.self) private var settings
+
     @State private var photo: Photo?
     @State private var label = ""
     @State private var shown = false
@@ -80,7 +100,8 @@ struct CarouselScreen: View {
 
             if let photo {
                 RemoteImage(path: photo.originalPath(client), client: client,
-                            contentMode: .fit, holdsPlaceholder: false)
+                            contentMode: settings.carouselFit == .fill ? .fill : .fit,
+                            holdsPlaceholder: false)
                     .ignoresSafeArea()
                     // A slow push in. Static slides read as a slideshow; a
                     // drifting frame reads as a photograph someone is holding.
