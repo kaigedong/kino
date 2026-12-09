@@ -102,6 +102,11 @@ struct LibraryTabs: View {
     /// 设置 → 账户 → 退出登录. Owned by `RootView`, which is the only view that can
     /// take the library away and put the sign-in screen in its place.
     let onSignOut: () -> Void
+    /// 设置 → 账户 → 切换账号 / 服务器, and whether that screen is up. Also owned by
+    /// `RootView`: the sign-in screen covers the whole window, tab bar included,
+    /// so it cannot live inside the tab that opens it.
+    let switchingAccount: Bool
+    let onSwitchAccount: () -> Void
 
     @Environment(TimelineStore.self) private var store
     @Environment(FocusRelay.self) private var relay
@@ -171,7 +176,9 @@ struct LibraryTabs: View {
                 .tabItem { Label(TVTab.trash.title, systemImage: TVTab.trash.symbol) }
                 .tag(TVTab.trash)
 
-            SettingsScreen(client: client, onSignOut: onSignOut)
+            SettingsScreen(client: client, onSignOut: onSignOut,
+                           switching: switchingAccount,
+                           onSwitchAccount: onSwitchAccount)
                 .tabItem { Label(TVTab.settings.title, systemImage: TVTab.settings.symbol) }
                 .tag(TVTab.settings)
         }

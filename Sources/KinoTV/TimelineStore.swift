@@ -150,10 +150,28 @@ final class TimelineStore {
         }
     }
 
-    func adopt(_ client: FnOSClient) async {
+    /// Takes over a client that already carries a session. The launch restore,
+    /// the sign-in screen and 设置 → 账户 → 切换账号 / 服务器 all arrive here.
+    ///
+    /// `keepingScreen` is the difference between arriving and switching. At
+    /// launch there is no library on screen worth saving, so `reload()` runs and
+    /// its `.loading` is what draws the spinner. A switch happens over a live
+    /// library: raising `.loading` there would have `RootView` swap the whole tab
+    /// bar for that spinner and take the section, the pushed screen and the
+    /// highlight with it — the mistake `refresh()` was written to avoid. So the
+    /// library is re-read the same way: same cache reset, same `generation` bump
+    /// so mounted lists fetch the new account's photographs, `phase` left alone.
+    func adopt(_ client: FnOSClient, keepingScreen: Bool = false) async {
         self.client = client
         serverLabel = client.base.host ?? client.base.absoluteString
-        await reload()
+        // The media types the last server reported are not this one's, and the
+        // filter rail must not offer a row the new library has none of.
+        knownTypes = nil
+        if keepingScreen {
+            await refresh()
+        } else {
+            await reload()
+        }
     }
 
     func reload() async {

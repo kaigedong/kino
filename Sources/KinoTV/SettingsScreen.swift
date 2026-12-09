@@ -30,6 +30,10 @@ struct SettingsScreen: View {
     /// 退出登录. `RootView` owns it: it is the view that can take the library away
     /// and put the sign-in screen back.
     let onSignOut: () -> Void
+    /// 切换账号 / 服务器, and whether that screen is up. Owned by `RootView` for
+    /// the same reason 退出登录 is: it covers the whole window.
+    let switching: Bool
+    let onSwitchAccount: () -> Void
 
     @Environment(AppSettings.self) private var settings
 
@@ -66,6 +70,7 @@ struct SettingsScreen: View {
         case clearCache
         case server
         case account
+        case switchAccount
         case signOut
         case version
         case build
@@ -88,6 +93,7 @@ struct SettingsScreen: View {
             case .clearCache: return "清除图片缓存"
             case .server: return "服务器地址"
             case .account: return "账号"
+            case .switchAccount: return "切换账号 / 服务器"
             case .signOut: return "退出登录"
             case .version: return "版本号"
             case .build: return "构建号"
@@ -101,6 +107,10 @@ struct SettingsScreen: View {
             default: return false
             }
         }
+
+        /// Select opens a screen rather than flipping the value: the chevron is
+        /// drawn for both a layer of choices and the sign-in screen.
+        var opensScreen: Bool { isChoice || self == .switchAccount }
 
         /// Shown, but not focusable: a row that reports and cannot be changed. A
         /// focusable row that does nothing when pressed is a control that lies.
@@ -118,7 +128,9 @@ struct SettingsScreen: View {
         ("播放", [.autoplayVideo, .autoplayLive]),
         ("轮播", [.carousel, .carouselSource, .carouselIdle, .carouselLandscape, .carouselFit]),
         ("加载", [.prefetch, .clearCache]),
-        ("账户", [.server, .account, .signOut]),
+        // 切换账号 sits above 退出登录: the reversible way out of this session
+        // first, and the one that clears the keychain last.
+        ("账户", [.server, .account, .switchAccount, .signOut]),
         // 服务器 lives in 账户, where a person looking for the address looks. Said
         // once: two rows with the same string on one page reads as a bug.
         ("关于", [.version, .build]),
@@ -186,6 +198,17 @@ struct SettingsScreen: View {
         .task {
             account = SessionVault.load()?.account ?? "—"
         }
+        .onChange(of: switching) { _, up in
+            // The list is disabled while the sign-in screen is up, so nothing here
+            // holds the highlight when it closes and the focus engine starts again
+            // at the top of the screen — the tab bar. Same cause, same fix, as
+            // `closeChoices`.
+            guard !up else { return }
+            DispatchQueue.main.async { focus = .switchAccount }
+            // A switch may have signed a different account in, and the row above
+            // read the keychain once, on appear.
+            account = SessionVault.load()?.account ?? "—"
+        }
     }
 
     // MARK: - One row
@@ -222,7 +245,7 @@ struct SettingsScreen: View {
                 .lineLimit(1)
             // The chevron is the only hint that select opens something rather
             // than flipping what is already shown.
-            if row.isChoice {
+            if row.opensScreen {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.tertiary)
@@ -254,6 +277,7 @@ struct SettingsScreen: View {
                                                                  countStyle: .memory)
         case .server: return client.base.absoluteString
         case .account: return account
+        case .switchAccount: return ""
         case .signOut: return ""
         case .version:
             return Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
@@ -291,6 +315,9 @@ struct SettingsScreen: View {
             // The row's own value changes with it, so the banner is only saying
             // the press landed.
             show("已清除图片缓存")
+
+        case .switchAccount:
+            onSwitchAccount()
 
         case .signOut:
             onSignOut()
