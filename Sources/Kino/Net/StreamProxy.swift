@@ -46,7 +46,8 @@ final class StreamProxy {
     /// hanging.
     @discardableResult
     func start() -> Bool {
-        guard listener == nil else { return true }
+        guard listener == nil else { return port != 0 }
+        port = 0
         do {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
@@ -54,19 +55,36 @@ final class StreamProxy {
             listener.newConnectionHandler = { [weak self] conn in
                 self?.serve(conn)
             }
-            listener.stateUpdateHandler = { [weak self] state in
-                if case .ready = state, let p = self?.listener?.port?.rawValue {
-                    self?.port = p
+            // The port only exists once the listener is ready. That is a state to
+            // wait on, not a duration to sleep through: a fixed sleep loop either
+            // burns a second of the main thread when the bind is immediate or
+            // gives up while the answer is still on its way. The handler runs on
+            // the listener's queue and signals exactly once, on ready or on the
+            // failure that ends the wait early.
+            let settled = DispatchSemaphore(value: 0)
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                switch state {
+                case .ready:
+                    if let bound = listener?.port?.rawValue { self?.port = bound }
+                    settled.signal()
+                case .failed, .cancelled:
+                    settled.signal()
+                default:
+                    break
                 }
             }
             listener.start(queue: queue)
             self.listener = listener
-            // The port is assigned asynchronously; wait briefly for it so the
-            // first player can be built with a usable URL.
-            for _ in 0..<50 where port == 0 {
-                Thread.sleep(forTimeInterval: 0.02)
+            // Two seconds is far above the millisecond a loopback bind takes; the
+            // timeout only bounds a listener that will never be ready, so the
+            // player gets "unavailable" instead of a frozen screen.
+            _ = settled.wait(timeout: .now() + 2)
+            guard port != 0 else {
+                listener.cancel()
+                self.listener = nil
+                return false
             }
-            return port != 0
+            return true
         } catch {
             return false
         }
