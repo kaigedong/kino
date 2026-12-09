@@ -22,17 +22,27 @@ SHORT_VERSION="0.1"
 BUILD_NUMBER="${KINO_BUILD_NUMBER:-$(date +%Y%m%d%H%M%S)}"
 OUT="build"
 
+# The deployment target follows the installed SDK instead of repeating a version
+# literal in four places (device target, simulator target, Info.plist
+# MinimumOSVersion, actool). A literal rots silently: the binary keeps claiming a
+# version the SDK no longer matches. 26.0 stays as the fallback for an offline or
+# broken xcrun, and KINO_TVOS_MIN pins a lower target for a TV that has not been
+# updated yet.
+SDK_VERSION="$(xcrun --sdk appletvos --show-sdk-version 2>/dev/null || true)"
+SDK_VERSION="${SDK_VERSION:-26.0}"
+MIN_TVOS="${KINO_TVOS_MIN:-$SDK_VERSION}"
+
 case "$MODE" in
   device)
     SDK="$(xcrun --sdk appletvos --show-sdk-path)"
-    TARGET="arm64-apple-tvos26.0"
+    TARGET="arm64-apple-tvos$MIN_TVOS"
     PLATFORM="AppleTVOS"
     APP_DIR="$OUT/$APP.app"
     DEBUG_FLAGS=()
     ;;
   sim)
     SDK="$(xcrun --sdk appletvsimulator --show-sdk-path)"
-    TARGET="arm64-apple-tvos26.0-simulator"
+    TARGET="arm64-apple-tvos$MIN_TVOS-simulator"
     PLATFORM="AppleTVSimulator"
     APP_DIR="$OUT/$APP-sim.app"
     # The simulator build carries the verification hooks the Mac app has under
@@ -48,7 +58,6 @@ esac
 # The Info.plist has to describe the toolchain that produced the binary the way
 # Xcode's own archive does, because the sideloading signer decides the platform
 # from those keys. Ask the active SDK rather than hard-coding a version.
-SDK_VERSION="$(xcrun --sdk appletvos --show-sdk-version)"
 SDK_BUILD="$(xcrun --sdk appletvos --show-sdk-build-version 2>/dev/null || echo unknown)"
 XCODE_VERSION="$(xcodebuild -version 2>/dev/null | awk 'NR==1{printf "%d%02d", $2, $3}' || echo unknown)"
 XCODE_BUILD="$(xcodebuild -version 2>/dev/null | awk 'NR==2{print $3}' || echo unknown)"
@@ -128,7 +137,7 @@ cat > "$APP_DIR/Info.plist" <<PLIST
   <key>LSRequiresIPhoneOS</key><true/>
   <key>UIDeviceFamily</key><array><integer>3</integer></array>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
-  <key>MinimumOSVersion</key><string>26.0</string>
+  <key>MinimumOSVersion</key><string>$MIN_TVOS</string>
   <key>UIUserInterfaceStyle</key><string>Dark</string>
   <!-- The names must match what actool puts in the catalog; on tvOS the icon
        group is called "App Icon & Top Shelf Image", not "App Icon". -->
@@ -162,7 +171,7 @@ if [ -d "$CATALOG" ]; then
     --compile "$APP_DIR" \
     --platform appletvos \
     --target-device tv \
-    --minimum-deployment-target 26.0 \
+    --minimum-deployment-target "$MIN_TVOS" \
     --filter-for-device-model AppleTV \
     --app-icon "App Icon & Top Shelf Image" \
     --output-partial-info-plist /tmp/kino-icon-keys.plist >/dev/null

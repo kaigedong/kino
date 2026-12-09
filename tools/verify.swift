@@ -8,6 +8,20 @@ import AppKit
 // It exercises the same code the app uses: host trust for the self-signed
 // certificate, the authx signer, envelope decoding, every model, and a
 // thumbnail that has to decode into a real image.
+//
+// Exits 1 when a check fails. The first version of this file printed FAIL and
+// dropped the result, so the process always exited 0 and every "23/23 passed"
+// printed over it proved nothing.
+//
+// Album ids are the one thing that cannot be discovered generically: the
+// interesting cases are specific albums in a specific library. They are opt-in,
+// so a plain run does not assert that a stranger's album still holds 3392
+// photos. Unset means the check is reported as skipped.
+//
+//   VERIFY_GROWTH_ALBUM=<id>        growth album timeline
+//   VERIFY_SHARED_ALBUM=<id>        someone else's shared album
+//   VERIFY_SHARED_ALBUM_COUNT=<n>   exact photo count for that album, if known
+//   VERIFY_PHOTO_ALBUM=<id>         one of your own ordinary albums
 
 let args = CommandLine.arguments
 guard args.count == 3 else {
@@ -17,9 +31,41 @@ guard args.count == 3 else {
 let base = URL(string: args[1])!
 let client = FnOSClient(base: base, cookie: args[2])
 
+/// An album id from the environment. A malformed value is a broken invocation,
+/// not a check that quietly disappeared, so it stops the run.
+func albumId(_ key: String) -> Int? {
+    guard let raw = ProcessInfo.processInfo.environment[key], !raw.isEmpty else { return nil }
+    guard let id = Int(raw), id > 0 else {
+        print("\(key)=\(raw) is not a positive album id")
+        exit(2)
+    }
+    return id
+}
+
+let growthAlbum = albumId("VERIFY_GROWTH_ALBUM")
+let sharedAlbum = albumId("VERIFY_SHARED_ALBUM")
+let sharedAlbumCount = albumId("VERIFY_SHARED_ALBUM_COUNT")
+let photoAlbum = albumId("VERIFY_PHOTO_ALBUM")
+
+var passed = 0
+var failed = 0
+var skipped = 0
+
 func step(_ name: String, _ body: () async throws -> String) async {
-    do { print("  PASS  \(name)  — \(try await body())") }
-    catch { print("  FAIL  \(name)  — \(error)") }
+    do {
+        print("  PASS  \(name)  — \(try await body())")
+        passed += 1
+    } catch {
+        print("  FAIL  \(name)  — \(error)")
+        failed += 1
+    }
+}
+
+/// A check that needs a real album id from the caller. Reported, not hidden: a
+/// run that silently drops checks reads exactly like a run that passed.
+func skip(_ name: String, _ why: String) {
+    print("  SKIP  \(name)  — \(why)")
+    skipped += 1
 }
 
 let sem = DispatchSemaphore(value: 0)
@@ -35,13 +81,11 @@ Task {
     }
 
     var first: Photo?
-    var newest: TimelineDay?
     await step("gallery/getList 某天") {
         let p: TimelinePage = try await client.galleryTimeline()
         guard let day = p.list?.first, let date = day.date else {
             throw FnOSError.server(code: -1, msg: "时间轴为空")
         }
-        newest = day
         let page = try await client.gallery(
             from: FnOSDate.startOfDay(date), to: FnOSDate.endOfDay(date))
         let list = page.list ?? []
@@ -164,32 +208,60 @@ Task {
         return "\(p.list?.count ?? 0) 项"
     }
 
-    await step("相册：时间轴（成长相册 21）") {
-        guard let page = await client.albumTimeline(albumId: 21) else {
-            throw FnOSError.server(code: -1, msg: "没有时间轴")
+    if let growthAlbum {
+        await step("相册：时间轴（成长相册 \(growthAlbum)）") {
+            guard let page = await client.albumTimeline(albumId: growthAlbum) else {
+                throw FnOSError.server(code: -1, msg: "没有时间轴")
+            }
+            let days = page.list ?? []
+            guard !days.isEmpty else { throw FnOSError.server(code: -1, msg: "时间轴为空") }
+            return "\(days.count) 天 · 首日年龄 \(days.first?.ageLabel ?? "-")"
         }
-        let days = page.list ?? []
-        return "\(days.count) 天 · 首日年龄 \(days.first?.ageLabel ?? "-")"
+    } else {
+        skip("相册：时间轴（成长相册）", "未设 VERIFY_GROWTH_ALBUM")
     }
 
-    await step("相册：时间轴（他人的共享相册 58）") {
-        guard let page = await client.albumTimeline(albumId: 58) else {
-            throw FnOSError.server(code: -1, msg: "没有时间轴")
+    if let sharedAlbum {
+        await step("相册：时间轴（他人的共享相册 \(sharedAlbum)）") {
+            guard let page = await client.albumTimeline(albumId: sharedAlbum) else {
+                throw FnOSError.server(code: -1, msg: "没有时间轴")
+            }
+            return "\(page.list?.count ?? 0) 天"
         }
-        return "\(page.list?.count ?? 0) 天"
+
+        let expectation = sharedAlbumCount.map { "应为他人的 \($0) 张" } ?? "不能是整库"
+        await step("相册：照片（共享相册 \(sharedAlbum) \(expectation)）") {
+            let page = try await client.albumPhotos(albumId: sharedAlbum, limit: 4000)
+            let list = page.list ?? []
+            guard !list.isEmpty else { throw FnOSError.server(code: -1, msg: "共享相册返回空") }
+            // The bug this covers: `gallery/getList?album_id=` ignores the id and
+            // answers with the whole library, so an album that comes back
+            // identical to the library's first page is that bug.
+            let baseIds = Set((try await client.gallery(limit: 8).list ?? []).map(\.id))
+            let ids = list.map(\.id)
+            guard ids.contains(where: { !baseIds.contains($0) }) else {
+                throw FnOSError.server(code: -1, msg: "与整库首屏相同，album_id 可能被忽略")
+            }
+            guard Set(ids).count == ids.count else {
+                throw FnOSError.server(code: -1, msg: "有重复 id")
+            }
+            if let sharedAlbumCount, list.count != sharedAlbumCount {
+                throw FnOSError.server(code: -1, msg: "应为 \(sharedAlbumCount) 张，实际 \(list.count) 张")
+            }
+            return "\(list.count) 张 · \(Set(ids).count) 个不同 id · 首张 \(ids.first ?? -1) · 有缩略图字段=\(list.first?.additional?.thumbnail?.sUrl != nil)"
+        }
+    } else {
+        skip("相册：时间轴（他人的共享相册）", "未设 VERIFY_SHARED_ALBUM")
+        skip("相册：照片（共享相册不是整库）", "未设 VERIFY_SHARED_ALBUM")
     }
 
-    await step("相册：照片（共享相册 58 应为他人的 3392 张，而非整库）") {
-        let page = try await client.albumPhotos(albumId: 58, limit: 4000)
-        let list = page.list ?? []
-        let ids = Set(list.map(\.id))
-        let first = list.first?.id ?? -1
-        return "\(list.count) 张 · \(ids.count) 个不同 id · 首张 \(first) · 有缩略图字段=\(list.first?.additional?.thumbnail?.sUrl != nil)"
-    }
-
-    await step("相册：照片（自己的普通相册 3）") {
-        let page = try await client.albumPhotos(albumId: 3, limit: 10)
-        return "\(page.list?.count ?? 0) 张"
+    if let photoAlbum {
+        await step("相册：照片（自己的普通相册 \(photoAlbum)）") {
+            let page = try await client.albumPhotos(albumId: photoAlbum, limit: 10)
+            return "\(page.list?.count ?? 0) 张"
+        }
+    } else {
+        skip("相册：照片（自己的普通相册）", "未设 VERIFY_PHOTO_ALBUM")
     }
 
     await step("share_link/list") {
@@ -206,3 +278,8 @@ Task {
     sem.signal()
 }
 sem.wait()
+
+print("\n\(passed + failed + skipped) 项：\(passed) passed / \(failed) failed / \(skipped) skipped")
+// A run that counted nothing is not a passing run either, so an empty harness
+// cannot go green that way.
+if failed > 0 || passed == 0 { exit(1) }

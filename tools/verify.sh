@@ -5,10 +5,16 @@
 #
 # Top-level code is only legal in a file called main.swift, so the harness is
 # assembled into a scratch directory rather than compiled in place.
+#
+# The compiler's output is not filtered and its exit status is not swallowed:
+# this script used to pipe swiftc through `grep error: | head || true`, which
+# reduced a failed build to a few stray lines and let the run continue to a
+# binary that was never written.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 OUT=/tmp/kino-verify-build
+BIN="$OUT/kino-verify"
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp Sources/Kino/Net/Signer.swift "$OUT/"
 cp Sources/Kino/Net/FnOSClient.swift "$OUT/"
@@ -17,5 +23,7 @@ cp Sources/Kino/Net/SearchQueries.swift "$OUT/"
 cp Sources/Kino/Model/Models.swift "$OUT/"
 cp tools/verify.swift "$OUT/main.swift"
 
-xcrun swiftc -O "$OUT"/*.swift -o "$OUT/kino-verify" 2>&1 | grep -E "error:" | head -n 10 || true
-"$OUT/kino-verify" "$@"
+xcrun swiftc -O "$OUT"/*.swift -o "$BIN"
+
+[ -x "$BIN" ] || { echo "verify: no binary at $BIN — the build failed" >&2; exit 1; }
+exec "$BIN" "$@"
