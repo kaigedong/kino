@@ -142,35 +142,29 @@ enum DayLabel {
     }
 }
 
-/// A filtered list, month over day, with the type chips above it.
+/// A filtered list, month over day.
 ///
 /// Every pushed screen that can hold more than one kind of thing uses this: the
 /// favourites, an album, a person, a scene, a media type. Videos used to be laid
 /// out flat among the photographs, which is unreadable on a TV and worse on a
 /// screen that is all videos; a day is the unit a person remembers, so it is the
 /// unit the list is built from.
+///
+/// The narrowing is the caller's: `filter` arrives from the rail the screen
+/// draws over this list, and the same value decides how many days are left. The
+/// row of type chips that used to sit above the first day is gone — it cost a
+/// line of grid and a press to reach — and the rail behind the funnel says the
+/// same thing without standing in the list.
 struct DatedPhotoList: View {
     let photos: [Photo]
     let client: FnOSClient
     /// The focus-relay name shared by every day's grid and by the viewer's trip
     /// back. The days are told apart by their ranges, not by their names.
     var group: String = ""
-    /// False for a list that is already one type: a 视频 chip on the 视频 screen
-    /// is a control that cannot do anything.
-    var filterable = true
+    /// The type the rail above this list is set to. 全部 is no narrowing at all.
+    var filter: PhotoTypeFilter = .all
     var emptyText = "没有符合筛选的照片"
     let onOpen: ([Photo], Int) -> Void
-
-    @Environment(FocusRelay.self) private var relay
-    @State private var filter: PhotoTypeFilter = .all
-
-    /// Only the types this list actually holds, plus 全部. A chip that would
-    /// come back empty is a dead end, so it is not drawn at all.
-    private var available: [PhotoTypeFilter] {
-        PhotoTypeFilter.allCases.filter { type in
-            type == .all || photos.contains(where: type.matches)
-        }
-    }
 
     private var filtered: [Photo] {
         filter == .all ? photos : photos.filter { filter.matches($0) }
@@ -183,9 +177,6 @@ struct DatedPhotoList: View {
         // way it does from the timeline.
         let pageList = sections.flatMap(\.photos)
         VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
-            if filterable {
-                chips
-            }
             if sections.isEmpty {
                 Text(emptyText)
                     .font(TVTheme.body)
@@ -203,40 +194,6 @@ struct DatedPhotoList: View {
                 }
             }
         }
-    }
-
-    /// One line of focus, the same shape as the 照片 tab's shortcut row. The
-    /// checkmark is always laid out and only drawn when chosen, so picking a
-    /// type does not resize the row under the remote.
-    private var chips: some View {
-        HStack(spacing: 16) {
-            ForEach(available) { type in
-                Button {
-                    choose(type)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark")
-                            .opacity(type == filter ? 1 : 0)
-                        Text(type.title)
-                    }
-                    .font(TVTheme.meta)
-                    .foregroundStyle(type == filter ? Color.primary : Color.secondary)
-                    .padding(.horizontal, 6)
-                    .frame(minWidth: 96, minHeight: 52)
-                }
-                .buttonStyle(.card)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func choose(_ type: PhotoTypeFilter) {
-        guard type != filter else { return }
-        filter = type
-        // Choosing a type is the whole errand. Hand the focus to the first
-        // photograph rather than leaving the remote in the chip row; the grid
-        // that starts at 0 claims the request when it appears with the new list.
-        relay.focus(.cell(group: group, index: 0))
     }
 
     /// `12月6日 周日`, and `6日 周日` under it, so a day costs one line and still

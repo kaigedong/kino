@@ -284,6 +284,13 @@ private struct PhotosTab: View {
                     onOpen(ViewerRequest(photos: photos, index: index, label: day.title,
                                          origin: TimelineScreen.group(for: day),
                                          extend: { direction in await walker.step(direction) }))
+                },
+                onOpenRun: { photos, index in
+                    // A narrowed run has no day to walk into: every day it holds
+                    // came back in one request, so the run is its own page list
+                    // and the viewer slides through all of it.
+                    onOpen(ViewerRequest(photos: photos, index: index, label: nil,
+                                         origin: TimelineScreen.narrowedGroup))
                 }
             )
         } detail: {

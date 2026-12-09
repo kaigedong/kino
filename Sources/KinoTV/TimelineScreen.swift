@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 照片, grouped month then day.
+/// 照片, grouped month then day, with the filter rail over it.
 ///
 /// The focus engine does the navigation: every photograph is a `Button` in a
 /// grid, so the system's own spatial movement and focus animation apply. Nothing
@@ -9,9 +9,14 @@ import SwiftUI
 /// The header is one line, and that is the point of it. A 40pt title, a row of
 /// six shortcuts, a 56pt month and a 27pt day between them used to hold the
 /// first photograph 330pt down the screen — a third of a TV showing nothing.
-/// The shortcut row is gone (its entries belong to the filter rail), the month
-/// moved into the day it belongs to, and what is left is a title that names the
-/// tab it is already in.
+/// The shortcut row is gone, the month moved into the day it belongs to, and
+/// what is left is a title that names the tab it is already in plus the two
+/// icons that open things: the filter rail and the slideshow.
+///
+/// The rail is the one place 范围 lives (全部 or 收藏). 收藏 used to be a shortcut
+/// chip that pushed a screen of its own; it is now a row that narrows this
+/// timeline, so the photographs stay in the same grid and the viewer keeps
+/// working across them.
 struct TimelineScreen: View {
     let months: [MonthSection]
     let client: FnOSClient
@@ -19,21 +24,77 @@ struct TimelineScreen: View {
     /// A control for the header's trailing corner.
     var trailing: AnyView?
     let onOpen: ([Photo], Int, DayGroup) -> Void
+    /// Opening a tile of a narrowed run. There is no day to walk into: the whole
+    /// run arrived in one request, so it is its own page list.
+    let onOpenRun: ([Photo], Int) -> Void
+
+    @Environment(TimelineStore.self) private var store
+
+    /// What the rail is set to. Kept here rather than in the tab bar so closing
+    /// the rail does not lose it, and so another tab's list is unaffected.
+    @State private var scope: PhotoScope = .all
+    @State private var type: PhotoTypeFilter = .all
+    @State private var railOpen = false
+    /// What the rail can offer, from the server's own media counts.
+    @State private var types: [PhotoTypeFilter] = PhotoTypeFilter.allCases
+    /// The narrowed run, once it has been fetched.
+    @State private var narrowed: [Photo] = []
+    @State private var loading = false
+
+    /// One focus-relay name for the narrowed run: it is one list, not one per day.
+    static let narrowedGroup = "timeline:narrowed"
+    private static let funnelKey = "rail:timeline"
+
+    /// True when the rail asks for something the per-day timeline cannot answer,
+    /// which is every case except 全部 over 全部.
+    private var narrowedOn: Bool { scope != .all || type != .all }
+
+    /// Refetching hangs on this: the narrowing, or a write in the viewer.
+    private var fetchKey: String {
+        "\(scope.rawValue)|\(type.rawValue)|\(store.generation)"
+    }
+
+    private var countLabel: String {
+        narrowedOn ? "\(narrowed.count) 张" : "\(dayCount) 天"
+    }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: TVTheme.sectionGap) {
-                header
-                ForEach(months) { month in
-                    MonthBlock(month: month, client: client, onOpen: onOpen)
+        FilterRailLayer(open: $railOpen, scope: .all,
+                        chosenScope: $scope, chosenType: $type,
+                        types: types, funnelKey: Self.funnelKey,
+                        gridTarget: gridTarget) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: TVTheme.sectionGap) {
+                    header
+                    if narrowedOn {
+                        narrowedList
+                    } else {
+                        ForEach(months) { month in
+                            MonthBlock(month: month, client: client, onOpen: onOpen)
+                        }
+                    }
                 }
-
+                .padding(.horizontal, TVTheme.gutter)
+                .padding(.top, TVTheme.topPadding)
+                .padding(.bottom, 40)
             }
-            .padding(.horizontal, TVTheme.gutter)
-            .padding(.top, TVTheme.topPadding)
-            .padding(.bottom, 40)
+            .scrollEdgeEffectStyle(.soft, for: .top)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
+        .task {
+            types = await store.availableTypes()
+        }
+        // `search/results` is the only endpoint that honours a type, so a
+        // narrowing is a fetch, not a filter over the days already loaded. The
+        // id carries the generation so a write in the viewer re-reads the run.
+        .task(id: fetchKey) {
+            guard narrowedOn else {
+                narrowed = []
+                return
+            }
+            loading = true
+            narrowed = await store.narrowedPhotos(scope: scope, type: type)
+            loading = false
+        }
     }
 
     /// The focus identity of one day's grid. The viewer reports this back when
@@ -41,7 +102,21 @@ struct TimelineScreen: View {
     /// rather than to the first grid the focus engine can find.
     static func group(for day: DayGroup) -> String { "timeline:\(day.id)" }
 
-    /// `照片 1,522 天`, and the one control the tab still needs.
+    /// Where a right press out of the rail puts the highlight: the first tile of
+    /// whatever the timeline is showing. A narrowing that came back with nothing
+    /// has no tile to take it, and a request nobody can consume leaves the screen
+    /// with no highlight at all, so the funnel takes it back instead.
+    private var gridTarget: FocusRelay.Target {
+        if narrowedOn {
+            return narrowed.isEmpty
+                ? .control(Self.funnelKey)
+                : .cell(group: Self.narrowedGroup, index: 0)
+        }
+        if let day = months.first?.days.first { return .cell(group: Self.group(for: day), index: 0) }
+        return .control(Self.funnelKey)
+    }
+
+    /// `照片 1,522 天`, the funnel, and the slideshow.
     ///
     /// The title is quiet rather than gone: the tab bar says 照片 too, but a
     /// screen with no title at all reads as a mistake, and the count beside it
@@ -49,17 +124,54 @@ struct TimelineScreen: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 14) {
             Text("照片").font(TVTheme.listTitle)
-            Text("\(dayCount) 天")
+            Text(countLabel)
                 .font(TVTheme.small)
                 .foregroundStyle(.tertiary)
             Spacer(minLength: 0)
         }
-        // Hanging on the line rather than standing in it: a focusable button is
-        // 48pt tall and would hold the whole row at 48, which is one row of
-        // photographs' worth of screen for a single control.
+        // The funnel leads, and the position is not a matter of taste. A focus
+        // move looks for something above the tile it starts from, so a control in
+        // the far corner is reachable only from the tile under it — and a
+        // narrowed list is often one tile wide, which left the rail with no way
+        // back in. Leading, it is above the first column of every row, and every
+        // row has a first column.
+        //
+        // It hangs beside the line rather than standing in it, the way the
+        // slideshow does: a 48pt control in the `HStack` would hold the whole
+        // header at 48 and push the first photograph 15pt further down, which is
+        // the height this header exists to save. The leading padding is its slot.
+        .padding(.leading, 62)
+        .overlay(alignment: .leading) {
+            HeaderButton(symbol: FilterRail.symbol, label: "筛选",
+                         key: Self.funnelKey) { railOpen = true }
+        }
         .overlay(alignment: .trailing) {
             if let trailing { trailing }
         }
+    }
+
+    /// The narrowed run, day by day. `DatedPhotoList` draws the month and day
+    /// headings, so a filtered timeline reads exactly like an unfiltered one.
+    @ViewBuilder
+    private var narrowedList: some View {
+        if loading && narrowed.isEmpty {
+            ProgressView().padding(.top, 60)
+        } else if narrowed.isEmpty {
+            Text(emptyText)
+                .font(TVTheme.body)
+                .foregroundStyle(.tertiary)
+                .padding(.top, 40)
+        } else {
+            DatedPhotoList(photos: narrowed, client: client, group: Self.narrowedGroup,
+                           onOpen: onOpenRun)
+        }
+    }
+
+    private var emptyText: String {
+        if scope == .favorites {
+            return type == .all ? "还没有收藏的照片" : "收藏里没有\(type.title)"
+        }
+        return "没有\(type.title)"
     }
 }
 
