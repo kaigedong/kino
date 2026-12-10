@@ -45,6 +45,13 @@ final class FocusAnchors {
     /// it, and that grid has no other reason to redraw.
     private(set) var revision = 0
 
+    /// The anchor of the tab the person is on. A screen whose own top edge has no
+    /// focusable control — a wall of albums, a person, a category, the settings
+    /// list — lands here when someone presses up out of its first row. Without a
+    /// name for it the engine picks whatever tab sits over the column that was
+    /// left, which is how "up" from the 人物 wall used to select 相册.
+    var currentTab: String?
+
     private final class Registry {
         var views: [String: WeakAnchor] = [:]
         /// How many cells each grid holds, by the grid's name and where it
@@ -151,6 +158,24 @@ struct FocusAnchor<Content: View>: UIViewRepresentable {
 /// A guide is only honored inside the bounds of the view that owns it, so the
 /// band is a real `height` tall and the grid lets it take the place of a gap it
 /// already draws — the rhythm of the grid does not change.
+/// The band above the first focusable control of a screen.
+///
+/// Without it, "up" from that control is answered by geometry: on a tab root the
+/// nearest thing up there is whichever tab sits over the column that was left, so
+/// pressing up out of the 人物 wall selected 相册. This names the control the press
+/// belongs to instead.
+extension View {
+    func focusTopBand(_ target: String?, enabled: Bool) -> some View {
+        overlay(alignment: .top) {
+            if enabled, let target {
+                FocusGuideStrip(anchors: .shared, target: target,
+                                height: FocusGuideStrip.edgeBand)
+                    .offset(y: -FocusGuideStrip.edgeBand)
+            }
+        }
+    }
+}
+
 struct FocusGuideStrip: UIViewRepresentable {
     let anchors: FocusAnchors
     /// The position whose cell this press should land on. Nil leaves the band
@@ -158,6 +183,10 @@ struct FocusGuideStrip: UIViewRepresentable {
     /// needs: no guide is not the same thing as a guide that leads nowhere.
     let target: String?
     let height: CGFloat
+
+    /// The height a band wants at a screen's or a row's edge: tall enough to be
+    /// a target for a press, small enough to live in the gap already there.
+    static let edgeBand: CGFloat = 12
 
     final class Coordinator {
         var guide: UIFocusGuide?

@@ -1,5 +1,29 @@
 import SwiftUI
 
+/// How far the content area sits from the screen's left edge — the tvOS
+/// safe-area inset, measured rather than assumed (a hard-coded 90 would be
+/// wrong on the next device type).
+private struct RailEdgeKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    /// The rail, and the tab it collapses into, are drawn *outside* the safe
+    /// area: a side panel that floats a thumb's width off the border is a card,
+    /// not a rail. The panel is shifted left by exactly this much.
+    var railEdge: CGFloat {
+        get { self[RailEdgeKey.self] }
+        set { self[RailEdgeKey.self] = newValue }
+    }
+}
+
+private struct RailEdgePreference: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 /// 范围: the whole library, or the photographs someone collected.
 ///
 /// Only the photos tab offers this. On a pushed list 收藏 would mean "leave this
@@ -99,11 +123,11 @@ struct FilterRail: View {
     /// reflows.
     static let width: CGFloat = 420
 
-    /// The gap between the glass and the edge of the safe area. 8 is as close as
-    /// the panel can sit without looking clipped by the television's overscan
-    /// (the safe area already carries the 5% the set-top box reserves); the old
-    /// 20 read as a card someone forgot to drag to the left.
-    static let edgeInset: CGFloat = 8
+    /// The one shape of the panel and of the tab it collapses into: flat against
+    /// the screen's left edge, rounded on the side that faces the photographs.
+    static let shape = UnevenRoundedRectangle(
+        topLeadingRadius: 0, bottomLeadingRadius: 0,
+        bottomTrailingRadius: 26, topTrailingRadius: 26)
 
     /// The funnel that opens it. `line.3.horizontal.decrease` is the system's own
     /// filter glyph; SF Symbols has no literal funnel, and a hand-drawn one would
@@ -165,17 +189,20 @@ struct FilterRail: View {
             if direction == .right { onDismiss(.right) }
         }
         .onExitCommand { onDismiss(.menu) }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 18)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 20)
         .frame(width: Self.width, alignment: .topLeading)
         .frame(maxHeight: .infinity, alignment: .top)
-        .kinoGlassPanel(TVTheme.rPanel)
+        // A sheet hanging off the left edge of the screen: the leading side is
+        // the border itself, so only the trailing corners are rounded. This is
+        // the shape the reference screenshot has — the panel is not a card that
+        // happens to sit on the left, it is the left edge.
+        .kinoGlassPanel(Self.shape)
         // A hairline of light on the glass. Without it the panel's edge on a
         // bright photograph is a rectangle of slightly different brightness and
         // the shape stops being legible; one stroke is what makes it a sheet.
         .overlay(
-            RoundedRectangle(cornerRadius: TVTheme.rPanel)
-                .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+            Self.shape.strokeBorder(.white.opacity(0.16), lineWidth: 1)
         )
         // One section, so up and down walk the rows and left and right have
         // nowhere to wander: the list behind is disabled while the rail is up,
@@ -288,33 +315,38 @@ struct FilterRail: View {
     }
 }
 
-/// The rail collapsed into one capsule at the top of the list.
+/// The rail collapsed into the tab that hangs off the screen's left edge.
 ///
-/// Every TV app with a side panel collapses it to exactly this: the panel's
-/// contents become one pill carrying the name of what it narrows, and the pill
-/// is the way back in. It replaces the old line of text that said 「播放键筛选」 —
-/// a hint is not an entry, and a screen that tells you how to open something it
-/// will not let you press is worse than one that says nothing.
+/// Every TV app with a side panel collapses it to something like this: the panel
+/// becomes a tab against the border carrying the name of what it narrows, and the
+/// tab is what says the panel exists. It is **not** a control. A title that takes
+/// the highlight is a title the remote has to walk past every time the person
+/// wants the photographs below it — down from the tab bar has to land in the
+/// grid, first press. The filter is opened with the play/pause key, which is the
+/// same shortcut the hint line used to spell out.
 ///
-/// The pill also says what the list is narrowed to (「· 视频」), because a list
-/// that is quietly filtered and a list that is not are otherwise identical at
-/// three metres. It pops when it appears and when that narrowing changes: the
-/// shape the person just watched collapse has to arrive somewhere.
+/// The tab also says what the list is narrowed to (「· 视频」) and how much is
+/// left, because a list that is quietly filtered and a list that is not are
+/// otherwise identical at three metres. It bounces when the rail closes onto it:
+/// the shape the person just watched slide away has to arrive somewhere.
 struct FilterPill: View {
     let title: String
+    /// The count, in the same words the header used: 「1522 天」/「410 张」.
+    let count: String
     let scope: PhotoScope
     let type: PhotoTypeFilter
-    /// Whether the rail is up. The pill is drawn under the dimmed content while
-    /// it is, so it animates back in the moment the panel goes away.
-    @Binding var open: Bool
-    /// The focus-relay name, so Menu out of the rail can hand the highlight back
-    /// to the pill that opened it.
-    let key: String
+    /// Whether the rail is up. Read only for the bounce.
+    let open: Bool
+    /// True on the timeline, where the tab hangs off the screen's left edge;
+    /// false on a pushed list, where 返回 sits in front of it and it is an
+    /// ordinary capsule in the header.
+    var flush = false
 
-    @Environment(FocusRelay.self) private var relay
-    @FocusState private var focused: Bool
-    /// Bumped when the pill should bounce. A number rather than a Bool because
-    /// the bounce has to fire on every change, including two in a row.
+    /// How far the content sits from the screen edge. The tab is drawn outside
+    /// it so it can reach the border itself.
+    @Environment(\.railEdge) private var railEdge
+    /// Bumped when the tab should bounce. A number rather than a Bool because the
+    /// bounce has to fire on every change, including two in a row.
     @State private var pop = 0
 
     /// What the list is narrowed to, or nil when it is not narrowed at all.
@@ -327,90 +359,65 @@ struct FilterPill: View {
     private var narrowingID: String { "\(scope.rawValue)|\(type.rawValue)" }
 
     var body: some View {
-        // A focusable row rather than a `Button`, for the same reason the rail's
-        // rows are: every `Button` on this TV brings the system's focus halo with
-        // it, and the halo is drawn *outside* the capsule — a white cloud around
-        // a 54pt pill that swallowed the count beside it (1080p screenshot). The
-        // pill carries its own two states instead.
-        pill
-            .contentShape(.capsule)
-            .focusable()
-            .focused($focused)
-            .onTapGesture { open = true }
-    }
-
-    private var pill: some View {
         Group {
-            HStack(spacing: 12) {
-                Image(systemName: FilterRail.symbol)
-                    .font(.system(size: 19, weight: .semibold))
-                Text(title)
-                    .font(TVTheme.listTitle)
-                if let narrowing {
-                    Text("·")
-                        .font(TVTheme.small)
-                        .opacity(0.45)
-                    Text(narrowing)
-                        .font(TVTheme.small)
-                        .opacity(0.72)
-                }
+            if flush {
+                plate(FilterRail.shape)
+            } else {
+                plate(Capsule())
             }
-            // Black on paper white when the highlight is on it, the same
-            // inversion the rail's rows use.
-            .foregroundStyle(focused ? Color.black : Color.white.opacity(0.95))
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 20)
-            .frame(height: 54)
-            .background(
-                Capsule().fill(.white.opacity(focused ? 0.94 : 0.06))
-            )
-            .overlay(
-                Capsule().strokeBorder(.white.opacity(focused ? 0  : 0.16), lineWidth: 1)
-            )
-            .kinoGlassCapsule()
         }
-        .scaleEffect(focused ? 1.05 : 1, anchor: .leading)
-        .animation(TVTheme.spring, value: focused)
-        // 弹一下: out fast, back on a bouncy spring. One animated scale from 1
-        // to 1 has nothing to animate, so the bump is two keyframes.
+        // 弹一下: out fast, back on a bouncy spring. One animated scale from 1 to
+        // 1 has nothing to animate, so the bump is two keyframes.
         .keyframeAnimator(initialValue: CGFloat(1), trigger: pop) { content, scale in
             content.scaleEffect(scale, anchor: .leading)
         } keyframes: { _ in
             KeyframeTrack {
-                CubicKeyframe(1.14, duration: 0.11)
+                CubicKeyframe(1.12, duration: 0.11)
                 SpringKeyframe(1, duration: 0.5, spring: .bouncy)
             }
         }
+        // Only the flush one sits outside the safe area; the inline one is
+        // already where the header row put it.
+        .offset(x: flush ? -railEdge : 0)
         .accessibilityLabel(Text(narrowing.map { "\(title)，\($0)" } ?? title))
-        .accessibilityAddTraits(.isButton)
         .onChange(of: open) { _, isOpen in
             if !isOpen { pop += 1 }
         }
         .onChange(of: narrowingID) { _, _ in pop += 1 }
-        .onAppear { restoreFocus() }
-        .onChange(of: relay.pending) { _, _ in restoreFocus() }
     }
 
-    /// Takes the highlight back after the rail closes. Same rule as every other
-    /// control named in the relay: the request has to name this pill, and it is
-    /// dropped a turn later because the content was disabled while the rail was
-    /// up.
-    ///
-    /// It is asked twice. When the rail closes, the focus engine restores the
-    /// highlight to this pill by itself — it is the first focusable thing in the
-    /// content — but that restoration does not reliably reach `@FocusState`, and
-    /// the pill then sits there focused and drawn unfocused: white ring, dark
-    /// fill, labelled wrongly at three metres (1080p screenshot). The second ask
-    /// lands a frame later, after the engine has settled, and forces the binding.
-    private func restoreFocus() {
-        guard relay.takeControl(key) else { return }
-        DispatchQueue.main.async {
-            focused = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                if !focused { focused = true }
+    /// The label on its glass, in whatever shape the corner of the screen asks
+    /// for: the tab shape at the edge, a capsule in the middle of a header.
+    private func plate<S: InsettableShape>(_ shape: S) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: FilterRail.symbol)
+                .font(.system(size: 19, weight: .semibold))
+            Text(title)
+                .font(TVTheme.listTitle)
+            if let narrowing {
+                Text("·")
+                    .font(TVTheme.small)
+                    .opacity(0.45)
+                Text(narrowing)
+                    .font(TVTheme.small)
+                    .opacity(0.72)
             }
+            Text(count)
+                .font(TVTheme.small)
+                .opacity(0.55)
         }
+        .foregroundStyle(.white.opacity(0.95))
+        .lineLimit(1)
+        .fixedSize()
+        // 26, not 20: at the edge the leading padding is the only thing between
+        // the label and the border it hangs off, and at 20 the glyph touched it.
+        .padding(.leading, flush ? 26 : 20)
+        .padding(.trailing, flush ? 24 : 20)
+        .frame(height: 54)
+        .glassEffect(.regular.tint(.black.opacity(0.4)), in: shape)
+        .overlay(
+            shape.strokeBorder(.white.opacity(0.16), lineWidth: 1)
+        )
     }
 }
 
@@ -431,12 +438,11 @@ struct FilterRailLayer<Content: View>: View {
     /// Nil when the list behind the rail has nothing to put it on: a request
     /// nobody can consume would leave the screen with no highlight at all.
     let gridTarget: FocusRelay.Target?
-    /// The pill's name in the focus relay. Menu out of the rail gives the
-    /// highlight back to it, because the pill is the control that opened it.
-    let pillKey: String
     @ViewBuilder let content: () -> Content
 
     @Environment(FocusRelay.self) private var relay
+    /// The safe-area inset the list sits on. The rail is drawn outside it.
+    @State private var edge: CGFloat = 0
 
     private var offers: Bool { FilterRail.offers(types: types, scope: scope) }
 
@@ -459,8 +465,10 @@ struct FilterRailLayer<Content: View>: View {
 
                 FilterRail(scope: scope, chosenScope: $chosenScope, chosenType: $chosenType,
                            types: types, onDismiss: dismiss)
-                    .padding(.leading, FilterRail.edgeInset)
-                    .padding(.vertical, FilterRail.edgeInset)
+                    .padding(.vertical, 8)
+                    // The sheet's leading side *is* the screen edge: the panel is
+                    // pushed left by exactly the safe-area inset the list sits on.
+                    .offset(x: -edge)
                     // Slides in from the left edge it lives on and overshoots a
                     // little on the way (see `TVTheme.bouncy`): the panel is the
                     // pill, opened out, so it arrives the way the pill leaves.
@@ -468,6 +476,14 @@ struct FilterRailLayer<Content: View>: View {
             }
         }
         .animation(TVTheme.bouncy, value: open)
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: RailEdgePreference.self,
+                                       value: proxy.frame(in: .global).minX)
+            }
+        )
+        .onPreferenceChange(RailEdgePreference.self) { edge = $0 }
+        .environment(\.railEdge, edge)
         // Play/Pause is the shortcut with no visible control of its own: the
         // pill says the rail exists, and this is the same rail without lifting a
         // hand to the top of the list.
@@ -502,15 +518,12 @@ struct FilterRailLayer<Content: View>: View {
         DispatchQueue.main.async {
             open = false
             switch how {
-            // Right is "into the list", so the first photograph takes the
-            // highlight. A narrowing that came back empty has no tile — the
-            // pill is then the only thing left to land on.
-            case .right:
-                relay.focus(gridTarget ?? .control(pillKey))
-            // Menu is "put it away", so the highlight goes back to the pill that
-            // opened the rail, not to a tile somewhere down the grid.
-            case .menu:
-                relay.focus(.control(pillKey))
+            // Right is "into the list" and Menu is "put it away": both land the
+            // highlight on the first photograph. The tab is not a control, so it
+            // is not a landing spot — landing on a title would leave the person
+            // one press away from the pictures with nothing to press.
+            case .right, .menu:
+                relay.focus(gridTarget)
             }
         }
     }

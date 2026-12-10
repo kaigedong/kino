@@ -211,24 +211,34 @@ struct LibraryTabs: View {
         .padding(.bottom, 10)
     }
 
+    /// The focus anchor of one tab. Content that has no focusable control of its
+    /// own names the tab it belongs to, so "up" out of its first row lands on the
+    /// tab the person is already in.
+    static func tabKey(_ tab: TVTab) -> String { "tab:\(tab.rawValue)" }
+
     private var sectionCapsule: some View {
         HStack(spacing: 6) {
             ForEach(TVTab.allCases) { tab in
-                Button {
-                    selection = tab
-                } label: {
-                    Label(tab.title, systemImage: tab.symbol)
-                        .font(.system(size: 21, weight: .medium))
-                        .fixedSize()
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
-                        .foregroundStyle(selection == tab ? Color.black : Color.white.opacity(0.92))
-                        .background(selection == tab ? Color.white : Color.clear, in: .capsule)
-                        .scaleEffect(barFocus == tab ? 1.04 : 1)
+                // Hosted, so a focus guide can name the tab: a guide points at
+                // views, and a SwiftUI button has none. The button keeps its own
+                // focus, its selection and its scale.
+                FocusAnchor(key: Self.tabKey(tab), size: nil, anchors: .shared) {
+                    Button {
+                        selection = tab
+                    } label: {
+                        Label(tab.title, systemImage: tab.symbol)
+                            .font(.system(size: 21, weight: .medium))
+                            .fixedSize()
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .foregroundStyle(selection == tab ? Color.black : Color.white.opacity(0.92))
+                            .background(selection == tab ? Color.white : Color.clear, in: .capsule)
+                            .scaleEffect(barFocus == tab ? 1.04 : 1)
+                    }
+                    .buttonStyle(.plain)
+                    .focused($barFocus, equals: tab)
+                    .accessibilityAddTraits(selection == tab ? [.isSelected] : [])
                 }
-                .buttonStyle(.plain)
-                .focused($barFocus, equals: tab)
-                .accessibilityAddTraits(selection == tab ? [.isSelected] : [])
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -347,11 +357,17 @@ struct LibraryTabs: View {
             if focused { leftFromSearch = true }
         }
         .onAppear {
+            FocusAnchors.shared.currentTab = Self.tabKey(selection)
             // The remote has to start somewhere, and on a TV that is the bar —
             // unless the app opened straight into the search layer
             // (`KINO_SEARCH`), whose field takes the highlight instead.
             guard !searchOpen else { return }
             DispatchQueue.main.async { barFocus = selection }
+        }
+        .onChange(of: selection) { _, now in
+            // The screens below land on this tab when they press up out of their
+            // first row, so it has to follow the person between tabs.
+            FocusAnchors.shared.currentTab = Self.tabKey(now)
         }
         // Any button counts as someone being there. These handlers do not
         // consume the press; the focus engine has already dealt with it.

@@ -34,6 +34,10 @@ struct TrashTab: View {
     /// 只有 chip 自己还需要这颗焦点：网格格子的焦点归 `PhotoGrid`，这一屏不再有
     /// 第二套格子焦点。
     @FocusState private var clearFocused: Bool
+    /// The trash chip is this screen's own top control; the grid below it and the
+    /// chip's own up press both need its name.
+    private static let chipKey = "nav:trash"
+    private let anchors = FocusAnchors.shared
     /// 空回收站里那个「刷新」键的焦点。
     ///
     /// 空的时候必须有一个可聚焦的东西，理由和别的空列表一样：还原或清空最后
@@ -81,20 +85,27 @@ struct TrashTab: View {
                         // 它右边——引擎找不到候选，方向键等于没按（模拟器实测：回收站
                         // 只有一张照片时，down 连按三次，高亮一步都没动）。整行宽之后
                         // 无论焦点在标签栏哪一格，往下都落在它身上。
-                        Button {
-                            ask(Self.clearQuestion) { Task { await clearAll() } }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Label("清空回收站", systemImage: "trash.slash")
-                                Spacer(minLength: 0)
+                        // Hosted so the grid below can name it: up out of the
+                        // grid's first row lands on this chip.
+                        FocusAnchor(key: Self.chipKey, size: nil, anchors: anchors) {
+                            Button {
+                                ask(Self.clearQuestion) { Task { await clearAll() } }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Label("清空回收站", systemImage: "trash.slash")
+                                    Spacer(minLength: 0)
+                                }
+                                .font(TVTheme.meta)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 22)
+                                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
                             }
-                            .font(TVTheme.meta)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 22)
-                            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                            .buttonStyle(.card)
+                            .focused($clearFocused)
                         }
-                        .buttonStyle(.card)
-                        .focused($clearFocused)
+                        // Up out of the chip belongs to the tab it sits under,
+                        // not to whichever tab the engine finds over this column.
+                        .focusTopBand(anchors.currentTab, enabled: clearFocused)
                     }
 
                     if photos.isEmpty {
@@ -112,6 +123,7 @@ struct TrashTab: View {
                             }
                             .buttonStyle(.card)
                             .focused($emptyFocused)
+                            .focusTopBand(anchors.currentTab, enabled: emptyFocused)
                             .accessibilityLabel(Text("重新读取回收站"))
                         }
                         .padding(.top, 60)
@@ -121,7 +133,8 @@ struct TrashTab: View {
                         // 焦点照片渲染的沉浸背景、原图预热。最要紧的是它认
                         // `FocusRelay` 的 `.cell(group:index:)`：关掉查看器时 `RootView`
                         // 正是用它把高亮放回打开的那一格。
-                        PhotoGrid(photos: photos, client: client, group: Self.group) { list, index in
+                        PhotoGrid(photos: photos, client: client, group: Self.group,
+                                  navTarget: Self.chipKey) { list, index in
                             // 回收站是平铺的一条，没有相邻的一天可以走，所以不给
                             // `extend`：左右键走到头就是这张的最后一张。
                             onOpen(ViewerRequest(photos: list, index: index,

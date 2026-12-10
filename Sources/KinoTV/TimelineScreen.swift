@@ -29,7 +29,6 @@ struct TimelineScreen: View {
     let onOpenRun: ([Photo], Int) -> Void
 
     @Environment(TimelineStore.self) private var store
-    @Environment(FocusRelay.self) private var relay
 
     /// What the rail is set to. Kept here rather than in the tab bar so closing
     /// the rail does not lose it, and so another tab's list is unaffected.
@@ -44,10 +43,6 @@ struct TimelineScreen: View {
 
     /// One focus-relay name for the narrowed run: it is one list, not one per day.
     static let narrowedGroup = "timeline:narrowed"
-
-    /// The filter pill's name in the focus relay: closing the rail has to hand
-    /// the highlight back to the pill that opened it.
-    static let pillKey = "filter:timeline"
 
     /// True when the rail asks for something the per-day timeline cannot answer,
     /// which is every case except 全部 over 全部.
@@ -66,8 +61,7 @@ struct TimelineScreen: View {
         FilterRailLayer(open: $railOpen, scope: .all,
                         chosenScope: $scope, chosenType: $type,
                         types: types,
-                        gridTarget: gridTarget,
-                        pillKey: Self.pillKey) {
+                        gridTarget: gridTarget) {
             ScrollView {
                 // The header sits above the lazy stack instead of inside it:
                 // the focus engine links a control to the grid when they are
@@ -87,7 +81,7 @@ struct TimelineScreen: View {
                                            // be in another month.
                                            leading: neighbour(of: index, step: -1),
                                            following: neighbour(of: index, step: 1),
-                                           navTarget: Self.navKey,
+                                           navTarget: nil,
                                            onOpen: onOpen)
                             }
                         }
@@ -98,6 +92,12 @@ struct TimelineScreen: View {
                 .padding(.bottom, 40)
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
+            .overlay(alignment: .topLeading) {
+                FilterPill(title: "照片", count: countLabel,
+                           scope: scope, type: type, open: railOpen,
+                           flush: true)
+                    .padding(.top, TVTheme.topPadding)
+            }
         }
         .task {
             types = await store.availableTypes()
@@ -133,37 +133,19 @@ struct TimelineScreen: View {
         return months.first?.days.first.map { .cell(group: Self.group(for: $0), index: 0) }
     }
 
-    /// The filter pill, the count, and the slideshow.
+    /// The slideshow button's row.
     ///
-    /// The pill carries the title: it is the rail collapsed, and the rail is the
-    /// one place 范围 and 类型 live, so the thing that names the page and the
-    /// thing that opens the filter are the same object. It is a real control —
-    /// select opens the rail, Menu out of the rail comes back here — which is
-    /// what the old 「播放键筛选」 hint could never be. The count stays plain text
-    /// beside it: it is a fact about the library, not something to press.
-    /// The focus anchor of the pill: where an up press out of the top row of the
-    /// first day lands. One name for the whole tab, because there is one pill.
-    static let navKey = "nav:timeline"
-
+    /// The title and the count are not here: they live in the tab that hangs off
+    /// the screen's left edge, drawn over this row as an overlay on the scroll
+    /// view. It has to be outside the scroll view for two reasons — the tab
+    /// reaches past the safe area, which the scroll view would clip, and a tab
+    /// that scrolled away with the list could not name the page.
     private var header: some View {
-        HStack(spacing: 14) {
-            // Hosted so the grid below can name it: the pill is the page's title,
-            // so "up" means the title rather than whichever thing the engine
-            // found nearest that column. It reads the focus relay, and a hosted
-            // view starts with its own environment, so it is handed over here.
-            FocusAnchor(key: Self.navKey, size: nil, anchors: .shared) {
-                FilterPill(title: "照片", scope: scope, type: type,
-                           open: $railOpen, key: Self.pillKey)
-                    .environment(relay)
+        Color.clear
+            .frame(height: 54)
+            .overlay(alignment: .trailing) {
+                if let trailing { trailing }
             }
-            Text(countLabel)
-                .font(TVTheme.small)
-                .foregroundStyle(.tertiary)
-            Spacer(minLength: 0)
-        }
-        .overlay(alignment: .trailing) {
-            if let trailing { trailing }
-        }
     }
 
     /// The narrowed run, day by day. `DatedPhotoList` draws the month and day
@@ -179,7 +161,7 @@ struct TimelineScreen: View {
                 .padding(.top, 40)
         } else {
             DatedPhotoList(photos: narrowed, client: client, group: Self.narrowedGroup,
-                           navTarget: Self.navKey, onOpen: onOpenRun)
+                           navTarget: nil, onOpen: onOpenRun)
         }
     }
 
@@ -211,7 +193,9 @@ private struct MonthBlock: View {
     /// month's first or last day still has somewhere to go.
     let leading: DayGroup?
     let following: DayGroup?
-    let navTarget: String
+    /// Nil: the tab that names this page is not focusable, so there is no anchor
+    /// for an up press to land on and the engine's own geometry decides.
+    let navTarget: String?
     let onOpen: ([Photo], Int, DayGroup) -> Void
 
     var body: some View {
@@ -243,7 +227,9 @@ private struct DayBlock: View {
     /// dated list can.
     let leading: DayGroup?
     let following: DayGroup?
-    let navTarget: String
+    /// Nil: the tab that names this page is not focusable, so there is no anchor
+    /// for an up press to land on and the engine's own geometry decides.
+    let navTarget: String?
     let onOpen: ([Photo], Int, DayGroup) -> Void
 
     @Environment(TimelineStore.self) private var store

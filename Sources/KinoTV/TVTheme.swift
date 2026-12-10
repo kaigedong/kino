@@ -114,7 +114,13 @@ extension View {
     /// but pulls it back to a slab that text can sit on. Still the one material:
     /// the tint is the same glass answering the same question, darker.
     func kinoGlassPanel(_ radius: CGFloat) -> some View {
-        self.glassEffect(.regular.tint(.black.opacity(0.42)),
-                         in: .rect(cornerRadius: radius))
+        kinoGlassPanel(.rect(cornerRadius: radius))
+    }
+
+    /// The same sheet in a shape that is not a plain rounded rectangle: the rail
+    /// is flush against the screen's left edge, so only its trailing corners are
+    /// round (`FilterRail.shape`).
+    func kinoGlassPanel<S: InsettableShape>(_ shape: S) -> some View {
+        self.glassEffect(.regular.tint(.black.opacity(0.42)), in: shape)
     }
 }

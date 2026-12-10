@@ -52,6 +52,10 @@ struct SettingsScreen: View {
     @Environment(AppSettings.self) private var settings
 
     @FocusState private var focus: Row?
+    /// The tab bar's name for this screen's up press. Settings has no focusable
+    /// control of its own above the first row, so the band over that row points at
+    /// the tab the person is on.
+    private let anchors = FocusAnchors.shared
     /// The row whose choices are open, and the focus inside that layer. Only one
     /// layer at a time, and the list behind it is disabled while it is up — the
     /// same rule the recycle bin's question follows, for the same reason: a
@@ -236,8 +240,13 @@ struct SettingsScreen: View {
                         // group, and at 26 the two read as one block.
                         .padding(.bottom, 34)
 
-                    ForEach(groups, id: \.title) { group in
+                    ForEach(Array(groups.enumerated()), id: \.element.title) { index, group in
                         groupView(group)
+                            // Only the first row of the first group needs this:
+                            // a row further down already has the row above it.
+                            .focusTopBand(anchors.currentTab,
+                                          enabled: index == 0
+                                              && focus == groups.first?.rows.first)
                     }
                 }
                 // A row on a 1648pt canvas leaves a person looking from a title at

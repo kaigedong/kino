@@ -528,12 +528,19 @@ struct CoverWall<Item: Identifiable, Card: View>: View {
     /// has to agree with the route's `originKey` or the card will not be found.
     let keyPrefix: String
     let action: (Item) -> Void
+    /// The control an up press out of the wall's first row lands on. Nil means
+    /// the tab this wall belongs to, which is what a tab root wants.
+    var navTarget: String?
     /// The card for one item, at the width this wall's columns came out at.
     @ViewBuilder let card: (Item, CGFloat) -> Card
 
     @Environment(FocusRelay.self) private var relay
     @Environment(AppSettings.self) private var settings
+    private let anchors = FocusAnchors.shared
     @FocusState private var focus: String?
+    /// Where the highlight sat in each row when it left that row, so an up press
+    /// returns to the card that row was left on.
+    @State private var rowMemory: [Int: String] = [:]
     /// Measured, not assumed: the content width the wall is really given. The
     /// tvOS tab bar keeps a safe area on both sides, so this is narrower than the
     /// screen by about 80pt a side.
@@ -546,27 +553,103 @@ struct CoverWall<Item: Identifiable, Card: View>: View {
         TVGrid.tile(width: width, columns: settings.columns)
     }
 
-    private var columns: [GridItem] {
-        TVGrid.columns(tile: cardWidth, count: settings.columns)
-    }
-
     private func key(_ item: Item) -> String { "\(keyPrefix)\(item.id)" }
 
+    private var columnCount: Int { max(settings.columns, 1) }
+
+    /// The rows the wall is drawn in. Same reason as `PhotoGrid`: a row is the
+    /// unit a press moves between, and a short last row is what the engine
+    /// cannot reach by itself.
+    private var rows: [[Item]] {
+        stride(from: 0, to: items.count, by: columnCount).map { start in
+            Array(items[start ..< min(start + columnCount, items.count)])
+        }
+    }
+
+    private var focusedIndex: Int? {
+        guard let focus, let index = items.firstIndex(where: { key($0) == focus }) else {
+            return nil
+        }
+        return index
+    }
+    private var focusRow: Int? { focusedIndex.map { $0 / columnCount } }
+    private var column: Int { (focusedIndex ?? 0) % columnCount }
+
+    /// The card a down press out of `row` lands on: same column below, clamped to
+    /// what that row holds.
+    private func downTarget(fromRow row: Int) -> String? {
+        guard rows.indices.contains(row), row + 1 < rows.count else { return nil }
+        let below = rows[row + 1]
+        return key(below[min(column, below.count - 1)])
+    }
+
+    /// The card an up press into `row` lands on: the one that row was left on.
+    private func upTarget(intoRow row: Int) -> String? {
+        guard rows.indices.contains(row), row > 0 else { return nil }
+        if let remembered = rowMemory[row - 1] { return remembered }
+        let above = rows[row - 1]
+        return key(above[min(column, above.count - 1)])
+    }
+
+    private static var rowGapBand: CGFloat { TVTheme.tileGap / 2 }
+    private static var edgeBand: CGFloat { 12 }
+
+    /// One card, hosted so a guide can name it.
+    private func cell(_ item: Item) -> some View {
+        FocusAnchor(key: key(item), size: nil, anchors: anchors) {
+            Button {
+                action(item)
+            } label: {
+                card(item, cardWidth)
+            }
+            .buttonStyle(.card)
+            .focused($focus, equals: key(item))
+        }
+    }
+
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: TVTheme.tileGap + 8) {
-            ForEach(items) { item in
-                Button {
-                    action(item)
-                } label: {
-                    card(item, cardWidth)
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                HStack(spacing: TVTheme.tileGap) {
+                    ForEach(row) { item in
+                        cell(item)
+                    }
                 }
-                .buttonStyle(.card)
-                .focused($focus, equals: key(item))
+                // The band above the first row: up to the tab this wall belongs
+                // to. Without it the engine picks whichever tab sits over the
+                // column that was left — "up" out of 人物 landed on 相册.
+                .overlay(alignment: .top) {
+                    if rowIndex == 0 {
+                        FocusGuideStrip(anchors: anchors,
+                                        target: focusRow == 0
+                                            ? (navTarget ?? anchors.currentTab)
+                                            : nil,
+                                        height: Self.edgeBand)
+                            .offset(y: -Self.edgeBand)
+                    }
+                }
+                if rowIndex < rows.count - 1 {
+                    FocusGuideStrip(anchors: anchors,
+                                    target: focusRow == rowIndex
+                                        ? downTarget(fromRow: rowIndex)
+                                        : nil,
+                                    height: Self.rowGapBand)
+                    FocusGuideStrip(anchors: anchors,
+                                    target: focusRow == rowIndex + 1
+                                        ? upTarget(intoRow: rowIndex + 1)
+                                        : nil,
+                                    height: Self.rowGapBand)
+                }
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onAppear { restoreFocus() }
         .onChange(of: relay.pending) { _, _ in restoreFocus() }
+        .onChange(of: focus) { before, _ in
+            if let before, let index = items.firstIndex(where: { key($0) == before }) {
+                rowMemory[index / columnCount] = before
+            }
+        }
     }
 
     private func restoreFocus() {
@@ -703,13 +786,6 @@ struct PhotoListScreen: View {
         filterable && FilterRail.offers(types: types, scope: nil)
     }
 
-    /// The pill's name in the focus relay: Menu out of the rail comes back here.
-    /// Named after the list, so a narrowing carried into another album cannot
-    /// hand the highlight to the previous one's pill.
-    private var pillKey: String {
-        "filter:\(group.isEmpty ? "pushed" : group)"
-    }
-
     /// The focus anchor of the control an up press out of the first row lands
     /// on. One per screen: the pill when the screen has a filter to open, and
     /// the 返回 chip when it does not. Both are the screen's own top control, and
@@ -734,8 +810,7 @@ struct PhotoListScreen: View {
         FilterRailLayer(open: $railOpen, scope: nil,
                         chosenScope: $scope, chosenType: $filter,
                         types: types,
-                        gridTarget: .cell(group: group, index: 0),
-                        pillKey: pillKey) {
+                        gridTarget: .cell(group: group, index: 0)) {
             ScrollView {
                 VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
                     // Menu is the way back, and the tab bar answers it from
@@ -747,41 +822,28 @@ struct PhotoListScreen: View {
                     // header's 100.
                     HStack(alignment: .center, spacing: 22) {
                         if let onBack {
-                            if canFilter {
+                            // Hosted so an up press out of the first row names
+                            // it: 返回 is this screen's own top control, and
+                            // naming it is what makes the landing the same every
+                            // time instead of whichever thing the engine found
+                            // nearest that column.
+                            FocusAnchor(key: navKey, size: nil, anchors: .shared) {
                                 BackChip(action: onBack)
-                            } else {
-                                FocusAnchor(key: navKey, size: nil,
-                                            anchors: .shared) {
-                                    BackChip(action: onBack)
-                                }
                             }
                         }
-                        // With a filter the title sits inside the pill — the
-                        // rail collapsed is what the pill is, and the rail is
-                        // where this list gets narrowed. Without one (a media
-                        // type, which is already one type) there is nothing to
-                        // open, so it is the plain heading it always was.
+                        // With a filter the title sits inside the tab — the rail
+                        // collapsed is what the tab is, and the rail is where
+                        // this list gets narrowed. Without one (a media type,
+                        // which is already one type) there is nothing to open,
+                        // so it is the plain heading it always was.
                         if canFilter {
-                            // Hosted so an up press out of the grid can name it:
-                            // the pill is this screen's title, so "up" means the
-                            // title. It reads the focus relay, and a hosted view
-                            // starts with its own environment, so it is handed
-                            // over here.
-                            FocusAnchor(key: navKey, size: nil, anchors: .shared) {
-                                FilterPill(title: title, scope: scope, type: filter,
-                                           open: $railOpen, key: pillKey)
-                                    .environment(relay)
-                            }
+                            FilterPill(title: title, count: shownSubtitle ?? "",
+                                       scope: scope, type: filter, open: railOpen)
                         } else {
                             SectionHeader(
                                 title: title,
                                 subtitle: shownSubtitle.map { $0.isEmpty ? "" : $0 },
                                 compact: true)
-                        }
-                        if canFilter, let shownSubtitle, !shownSubtitle.isEmpty {
-                            Text(shownSubtitle)
-                                .font(TVTheme.small)
-                                .foregroundStyle(.tertiary)
                         }
                         Spacer(minLength: 0)
                     }
