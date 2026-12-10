@@ -5,7 +5,11 @@ import SwiftUI
 /// It has to be able to answer more than once — sliding from 12月7日 into 12月6日
 /// and then into 12月5日 — so the thing behind it is an object with a position,
 /// not a closure over a captured value.
-typealias ViewerExtend = (_ direction: Int) async -> (photos: [Photo], index: Int, label: String?)?
+///
+/// The `origin` it answers with is the grid of the day it landed on, not the one
+/// the viewer was opened from: after crossing midnight the person is looking at
+/// another day's grid, and closing has to return the highlight there.
+typealias ViewerExtend = (_ direction: Int) async -> (photos: [Photo], index: Int, label: String?, origin: String)?
 
 /// Walks the library's days for the viewer: the timeline itself has no fixed
 /// list of photographs to hand over, only days that each fetch their own.
@@ -20,12 +24,13 @@ final class DayWalker {
         self.store = store
     }
 
-    func step(_ direction: Int) async -> (photos: [Photo], index: Int, label: String?)? {
+    func step(_ direction: Int) async -> (photos: [Photo], index: Int, label: String?, origin: String)? {
         guard let next = store.day(offsetBy: direction, from: day) else { return nil }
         let photos = await store.photos(for: next)
         guard !photos.isEmpty else { return nil }
         day = next
-        return (photos, direction > 0 ? 0 : photos.count - 1, next.title)
+        return (photos, direction > 0 ? 0 : photos.count - 1, next.title,
+                TimelineScreen.group(for: next))
     }
 }
 
@@ -46,7 +51,7 @@ final class AlbumDayWalker {
         self.position = position
     }
 
-    func step(_ direction: Int) async -> (photos: [Photo], index: Int, label: String?)? {
+    func step(_ direction: Int) async -> (photos: [Photo], index: Int, label: String?, origin: String)? {
         let next = position + direction
         guard days.indices.contains(next) else { return nil }
         let day = days[next]
@@ -57,7 +62,11 @@ final class AlbumDayWalker {
             to: FnOSDate.endOfDay(date)
         ), let photos = page.list, !photos.isEmpty else { return nil }
         position = next
-        return (photos, direction > 0 ? 0 : photos.count - 1, GrowthAlbumScreen.dayLabel(day))
+        // The day's own grid in this album, named exactly as `GrowthDayBlock`
+        // names it when it opens the viewer.
+        return (photos, direction > 0 ? 0 : photos.count - 1,
+                GrowthAlbumScreen.dayLabel(day),
+                GrowthAlbumScreen.group(albumId: albumId, day: day.id))
     }
 }
 

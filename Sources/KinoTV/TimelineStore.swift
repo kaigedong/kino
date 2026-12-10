@@ -76,6 +76,10 @@ final class TimelineStore {
             return type
         }
         let types = PhotoTypeFilter.allCases.filter { $0 == .all || present.contains($0) }
+        // Same rule as the narrowed runs: a lookup that was cancelled has not
+        // learned what this library holds, and caching the answer would leave
+        // the rail wrong for the rest of the session.
+        guard !Task.isCancelled else { return types }
         knownTypes = types
         return types
     }
@@ -105,6 +109,13 @@ final class TimelineStore {
             list = ((try? await client.search(
                 filters: [.init(name: "file_type", value: token)]))?.list) ?? []
         }
+        // `try?` turns a cancelled request into the same `nil` a failed one
+        // gives, and the rail changes its key the moment the type does — so this
+        // task is cancelled routinely, not exceptionally. An empty list written
+        // under the key would be permanent: 视频 would say the library has none
+        // until a write in the viewer moved `generation`. A cancelled fetch has
+        // learned nothing, so it remembers nothing.
+        guard !Task.isCancelled else { return narrowedRuns[key] ?? [] }
         narrowedRuns[key] = list
         return list
     }
@@ -224,6 +235,10 @@ final class TimelineStore {
                 limit: 500
             )
             let list = page.list ?? []
+            // The failure path already writes nothing; this covers the other
+            // half of the same rule, so no cache in this store is ever written
+            // by a task that was cancelled while it waited.
+            guard !Task.isCancelled else { return list }
             photosByDay[day.id] = list
             return list
         } catch {

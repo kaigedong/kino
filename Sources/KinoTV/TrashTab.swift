@@ -48,6 +48,10 @@ struct TrashTab: View {
     /// 提问之前 chip 是不是有焦点。问题在的时候整个内容 `.disabled`，焦点引擎那一刻
     /// 就把高亮丢了，取消之后必须手动还回去——和查看器把焦点还给「删除」键同理。
     @State private var returnFocus = false
+    /// 标签栏关闭的世代号，以及提问那次关闭的号。只让「最后一次关闭」的归还生效，
+    /// 避免上一轮的迟到归还把这一轮的关闭提前放开。
+    @State private var barBlockID = 0
+    @State private var questionBarBlock = 0
 
     /// 网格在 `FocusRelay` 里的名字。`RootView` 关查看器时用
     /// `ViewerRequest.origin` 来要这一格，两处必须是同一个字符串。
@@ -156,7 +160,7 @@ struct TrashTab: View {
             if let question {
                 ConfirmLayer(question: question,
                              onConfirm: { confirmPending() },
-                             onCancel: { dismissQuestion() })
+                             onCancel: { cancelQuestion() })
             }
 
             if clearing {
@@ -185,13 +189,10 @@ struct TrashTab: View {
             // 往下找，第一个永远是标签栏的第一个分区，于是"按了还原"变成"跳回
             // 照片"（模拟器实测）。关掉之后空态的「刷新」才有机会接住焦点；焦点
             // 落好再把标签栏放开，一个人从空回收站往上按还是能回标签栏。
-            barBlocked = true
+            let barBlock = blockBarTemporarily()
             Task {
                 await reload()
-                // 下一轮再放开：焦点赋值本身也排在这一轮之后。
-                DispatchQueue.main.async {
-                    DispatchQueue.main.async { barBlocked = false }
-                }
+                releaseBar(barBlock)
             }
         }
     }
@@ -201,7 +202,9 @@ struct TrashTab: View {
         // 所以这是最后一个还知道答案的时刻。
         returnFocus = clearFocused
         pendingAction = action
-        barBlocked = true
+        // 这一次关闭由 `cancelQuestion` 归还；确认路径交给 action 自己再关一次并放开，
+        // 否则清空那几秒标签栏会露出来。
+        questionBarBlock = blockBarTemporarily()
         question = q
     }
 
@@ -209,6 +212,32 @@ struct TrashTab: View {
         let action = pendingAction
         dismissQuestion()
         action?()
+    }
+
+    /// 取消提问。标签栏归还在确认路径里不能做：`clearAll()` 紧接着会再关一次，
+    /// 这里提前放开会让清空那几秒的标签栏露出来。
+    private func cancelQuestion() {
+        dismissQuestion()
+        releaseBar(questionBarBlock)
+    }
+
+    /// 关标签栏的唯一入口，返回本次关闭的世代号，交给配对的 `releaseBar`。
+    private func blockBarTemporarily() -> Int {
+        barBlockID += 1
+        barBlocked = true
+        return barBlockID
+    }
+
+    /// 关标签栏的唯一出口。只归还自己那一次：上一轮的迟到归还不能把这一轮的关闭
+    /// 放开。两轮异步是这条文件的老时序——这一轮内容还 `.disabled`，焦点归还本身
+    /// 也排在下一轮，同一轮放开标签栏会把焦点甩回标签栏。
+    private func releaseBar(_ id: Int) {
+        DispatchQueue.main.async {
+            DispatchQueue.main.async {
+                guard id == barBlockID else { return }
+                barBlocked = false
+            }
+        }
     }
 
     private func dismissQuestion() {
@@ -257,7 +286,7 @@ struct TrashTab: View {
         clearing = true
         // 清空那几秒内容整块被关掉，标签栏也得跟着关：不然焦点会落到第一个分区，
         // 把「清空」变成"换了一屏"。
-        barBlocked = true
+        let barBlock = blockBarTemporarily()
         notice = nil
         do {
             let drained = try await client.cleanTrash()
@@ -270,6 +299,9 @@ struct TrashTab: View {
         }
         clearing = false
         restoreFocusAfterClear()
+        // 成功、失败、服务端还在后台删，三种结局都从这一行归还；取消那条走
+        // `cancelQuestion`。clearAll 是最后一个排队的，所以它排在焦点归还之后。
+        releaseBar(barBlock)
     }
 
     private static func message(_ error: Error) -> String {

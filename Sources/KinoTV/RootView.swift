@@ -48,19 +48,24 @@ struct RootView: View {
                     startIndex: request.index,
                     label: request.label,
                     client: client,
+                    // Where the run started. The viewer keeps its own copy and
+                    // moves it as it walks, so this is only the first value.
+                    origin: request.origin,
                     extend: request.extend,
                     // 回收站 opened this one: the viewer's actions become 还原 and
                     // 彻底删除, and both take the photograph out of the bin the
                     // grid behind is showing.
                     trash: request.trash,
-                    onClose: { position, _ in
-                        // Back to the tile the person opened, in the grid they
-                        // opened it from. The group matters: the timeline has a
-                        // grid per day and a growth album has one per day too,
-                        // and on a delete the position is the tile that took the
-                        // deleted photograph's place.
-                        relay.focus(.cell(group: request.origin,
-                                          index: max(0, position)))
+                    onClose: { origin, position, _ in
+                        // Back to the tile the person is actually on, in the grid
+                        // they are actually in: stepping over midnight moves the
+                        // run into another day, and a highlight sent to the day
+                        // it was opened from lands on that day's last tile and
+                        // drags the screen back there. A viewer that never
+                        // reported a grid — one opened on a flat run — still
+                        // closes onto the one that opened it.
+                        let group = origin.isEmpty ? request.origin : origin
+                        relay.focus(.cell(group: group, index: max(0, position)))
                         viewer = nil
                     }
                 )
@@ -200,6 +205,11 @@ struct RootView: View {
     /// `store.adopt`, which rebuilds client, months and cache for whoever signs in
     /// next, so nothing stale survives into the next session.
     private func signOut() {
+        // The cookie outlives the vault entry: it sits in shared storage, so
+        // signing out has to revoke it rather than leave it on disk.
+        if let base = SessionVault.load().flatMap({ URL(string: $0.base) }) {
+            NativeLogin.purgeSessionCookies(for: base)
+        }
         SessionVault.clear()
         viewer = nil
         signingOut = true

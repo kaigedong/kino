@@ -34,9 +34,11 @@ struct ViewerScreen: View {
     /// half of. Favouriting is not offered — a photograph on its way out is not
     /// something to keep.
     let trash: Bool
-    /// Reports the position it finished on and whether a photograph was deleted,
-    /// so the grid behind can put the focus back where the person left it.
-    let onClose: (_ position: Int, _ deleted: Bool) -> Void
+    /// Reports the grid it finished in, the position it finished on and whether a
+    /// photograph was deleted, so the grid behind can put the focus back where the
+    /// person left it. The grid is the one actually on screen: stepping over
+    /// midnight moves into another day's grid.
+    let onClose: (_ origin: String, _ position: Int, _ deleted: Bool) -> Void
 
     @Environment(TimelineStore.self) private var store
     @Environment(AppSettings.self) private var settings
@@ -46,6 +48,11 @@ struct ViewerScreen: View {
     /// The day this run of photographs belongs to, shown beside the counter so
     /// stepping into the next day does not look like the counter reset itself.
     @State private var label: String?
+    /// The grid of the day currently on screen. It starts as the one the viewer
+    /// was opened from and moves with `label` as the run walks into other days,
+    /// because the highlight has to come back to the day the person is looking at
+    /// — not to the last tile of the day they opened.
+    @State private var currentOrigin: String
     @State private var barOpen = false
     /// Whether the bar holds the focus — i.e. whether the arrow keys walk its
     /// buttons (and stop stepping through photographs or seeking). A still's bar
@@ -98,8 +105,9 @@ struct ViewerScreen: View {
     private let extend: ViewerExtend?
 
     init(photos: [Photo], startIndex: Int, label: String? = nil,
-         client: FnOSClient, extend: ViewerExtend? = nil, trash: Bool = false,
-         onClose: @escaping (_ position: Int, _ deleted: Bool) -> Void) {
+         client: FnOSClient, origin: String = "", extend: ViewerExtend? = nil,
+         trash: Bool = false,
+         onClose: @escaping (_ origin: String, _ position: Int, _ deleted: Bool) -> Void) {
         self.client = client
         self.onClose = onClose
         self.extend = extend
@@ -108,6 +116,7 @@ struct ViewerScreen: View {
         _photos = State(initialValue: photos)
         _index = State(initialValue: start)
         _label = State(initialValue: label)
+        _currentOrigin = State(initialValue: origin)
     }
 
     private var photo: Photo? {
@@ -811,6 +820,11 @@ struct ViewerScreen: View {
             guard let loaded else { return }
             photos = loaded.photos
             label = loaded.label
+            // The run now belongs to another day, so the grid behind changed
+            // too. An empty origin means the walker had nothing to say about it
+            // — a run that is its own page list, say — and the grid the viewer
+            // was opened from is still the right place to return to.
+            if !loaded.origin.isEmpty { currentOrigin = loaded.origin }
             land(on: loaded.index)
         }
     }
@@ -1148,7 +1162,7 @@ struct ViewerScreen: View {
 
     private func close() {
         stopPlayback()
-        onClose(index, didDelete)
+        onClose(currentOrigin, index, didDelete)
     }
 
     // MARK: - Playback
