@@ -319,16 +319,28 @@ struct PhotoGrid: View {
                         cell(position)
                     }
                 }
-                // The band above the first row: one way up, to the cell above
-                // this grid or to the control that owns the top of the screen.
-                // An overlay, so the grid keeps the shape it had; the band sits
-                // in the air the grid was already given.
+                // The two bands above the first row, both overlays so the grid
+                // keeps the shape it had. The upper one is the way in from
+                // whatever owns the top of the screen — the tab bar, a 返回 chip —
+                // and the lower one is the way back up to it. Two, because the
+                // engine takes the nearest band in the direction of the press:
+                // from above that is the upper one, from the first row it is the
+                // lower one. Without the upper one a screen whose content starts
+                // left of the selected tab was unreachable: down from 分类 had
+                // nothing under its column at all.
                 .overlay(alignment: .top) {
                     if rowIndex == 0 {
-                        FocusGuideStrip(anchors: anchors,
-                                        target: focusRow == 0 ? aboveTarget : nil,
-                                        height: Self.edgeBand)
-                            .offset(y: -Self.edgeBand)
+                        VStack(spacing: 0) {
+                            FocusGuideStrip(anchors: anchors,
+                                            target: rows.isEmpty || focusRow != nil
+                                                ? nil
+                                                : cellKey(0),
+                                            width: width, height: Self.edgeBand)
+                            FocusGuideStrip(anchors: anchors,
+                                            target: focusRow == 0 ? aboveTarget : nil,
+                                            width: width, height: Self.edgeBand)
+                        }
+                        .offset(y: -Self.edgeBand * 2)
                     }
                 }
                 // The band below the last row: down into the day below.
@@ -338,7 +350,7 @@ struct PhotoGrid: View {
                                         target: focusRow == rowIndex
                                             ? downTarget(fromRow: rowIndex, column: column)
                                             : nil,
-                                        height: Self.edgeBand)
+                                        width: width, height: Self.edgeBand)
                             .offset(y: Self.edgeBand)
                     }
                 }
@@ -352,12 +364,12 @@ struct PhotoGrid: View {
                                     target: focusRow == rowIndex
                                         ? downTarget(fromRow: rowIndex, column: column)
                                         : nil,
-                                    height: Self.rowGapBand)
+                                    width: width, height: Self.rowGapBand)
                     FocusGuideStrip(anchors: anchors,
                                     target: focusRow == rowIndex + 1
                                         ? upTarget(intoRow: rowIndex + 1)
                                         : nil,
-                                    height: Self.rowGapBand)
+                                    width: width, height: Self.rowGapBand)
                 }
             }
         }
@@ -615,17 +627,35 @@ struct CoverWall<Item: Identifiable, Card: View>: View {
                         cell(item)
                     }
                 }
-                // The band above the first row: up to the tab this wall belongs
-                // to. Without it the engine picks whichever tab sits over the
-                // column that was left — "up" out of 人物 landed on 相册.
+                // Two bands above the first row, and only one of them is live at
+                // a time: the way in is for a press that comes from outside, the
+                // way up is for a press out of the first row. Both live, and the
+                // unaimed one would answer the other's press — measured on the
+                // search overlay, where "up" from the first tile came back to the
+                // first tile instead of leaving the grid.
+                //
+                // The upper one is the way in from the tab bar: a tab root whose only card sits left of the
+                // selected tab used to swallow the press — down from 分类 moved
+                // nowhere — so entering names the first card instead of asking
+                // the engine to find something under that column. The lower one
+                // is the way up: it names the tab this wall belongs to, because
+                // geometry picked whichever tab sat over the column that was left
+                // ("up" out of 人物 selected 相册).
                 .overlay(alignment: .top) {
                     if rowIndex == 0 {
-                        FocusGuideStrip(anchors: anchors,
-                                        target: focusRow == 0
-                                            ? (navTarget ?? anchors.currentTab)
-                                            : nil,
-                                        height: Self.edgeBand)
-                            .offset(y: -Self.edgeBand)
+                        VStack(spacing: 0) {
+                            FocusGuideStrip(anchors: anchors,
+                                            target: rows.isEmpty || focusRow != nil
+                                                ? nil
+                                                : key(items[0]),
+                                            width: width, height: Self.edgeBand)
+                            FocusGuideStrip(anchors: anchors,
+                                            target: focusRow == 0
+                                                ? (navTarget ?? anchors.currentTab)
+                                                : nil,
+                                            width: width, height: Self.edgeBand)
+                        }
+                        .offset(y: -Self.edgeBand * 2)
                     }
                 }
                 if rowIndex < rows.count - 1 {
@@ -633,12 +663,12 @@ struct CoverWall<Item: Identifiable, Card: View>: View {
                                     target: focusRow == rowIndex
                                         ? downTarget(fromRow: rowIndex)
                                         : nil,
-                                    height: Self.rowGapBand)
+                                    width: width, height: Self.rowGapBand)
                     FocusGuideStrip(anchors: anchors,
                                     target: focusRow == rowIndex + 1
                                         ? upTarget(intoRow: rowIndex + 1)
                                         : nil,
-                                    height: Self.rowGapBand)
+                                    width: width, height: Self.rowGapBand)
                 }
             }
         }

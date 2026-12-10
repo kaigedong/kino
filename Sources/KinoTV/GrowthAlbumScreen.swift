@@ -97,7 +97,11 @@ struct GrowthAlbumScreen: View {
             VStack(alignment: .leading, spacing: TVTheme.sectionGap) {
                 HStack(alignment: .center, spacing: 22) {
                     if let onBack {
-                        BackChip(action: onBack)
+                        // Hosted so an up press out of the first day's grid names
+                        // this screen's own top control.
+                        FocusAnchor(key: Self.navKey, size: nil, anchors: .shared) {
+                            BackChip(action: onBack)
+                        }
                     }
                     SectionHeader(title: album.name, subtitle: subtitle, compact: true)
                     Spacer(minLength: 0)
@@ -124,6 +128,7 @@ struct GrowthAlbumScreen: View {
                                 albumId: album.albumId,
                                 days: flatDays,
                                 client: client,
+                                navTarget: Self.navKey,
                                 onOpen: onOpen
                             )
                         }
@@ -160,6 +165,9 @@ struct GrowthAlbumScreen: View {
         guard let birthday = album.birthday, !birthday.isEmpty else { return nil }
         return "生日 \(birthday)"
     }
+
+    /// The focus anchor of 返回, for the first day's grid.
+    static let navKey = "nav:growth"
 
     /// Newest day first, exactly as the server returns it, so a year only has to
     /// be compared with the one before it.
@@ -205,6 +213,9 @@ private struct GrowthDayBlock: View {
     let albumId: Int
     let days: [TimelineDay]
     let client: FnOSClient
+    /// Where an up press out of this day's first row lands. The first day names
+    /// 返回; a later day finds the day above it by position.
+    let navTarget: String
     let onOpen: (ViewerRequest) -> Void
 
     @State private var photos: [Photo] = []
@@ -219,7 +230,8 @@ private struct GrowthDayBlock: View {
                 ProgressView()
             } else {
                 PhotoGrid(photos: photos, client: client,
-                          group: GrowthAlbumScreen.group(albumId: albumId, day: day.id)) { list, index in
+                          group: GrowthAlbumScreen.group(albumId: albumId, day: day.id),
+                          navTarget: navTarget) { list, index in
                     let walker = AlbumDayWalker(client: client, albumId: albumId,
                                                 days: days, position: position)
                     onOpen(ViewerRequest(photos: list, index: index,

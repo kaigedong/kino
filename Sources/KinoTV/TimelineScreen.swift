@@ -81,7 +81,10 @@ struct TimelineScreen: View {
                                            // be in another month.
                                            leading: neighbour(of: index, step: -1),
                                            following: neighbour(of: index, step: 1),
-                                           navTarget: nil,
+                                           // No focusable header of its own: the
+                                           // tab this list belongs to is what an
+                                           // up press out of the first row names.
+                                           navTarget: FocusAnchors.shared.currentTab,
                                            onOpen: onOpen)
                             }
                         }
@@ -161,7 +164,8 @@ struct TimelineScreen: View {
                 .padding(.top, 40)
         } else {
             DatedPhotoList(photos: narrowed, client: client, group: Self.narrowedGroup,
-                           navTarget: nil, onOpen: onOpenRun)
+                           navTarget: FocusAnchors.shared.currentTab,
+                           onOpen: onOpenRun)
         }
     }
 

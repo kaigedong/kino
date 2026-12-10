@@ -182,6 +182,11 @@ struct FocusGuideStrip: UIViewRepresentable {
     /// out of the engine entirely, which is what a row that has no neighbour
     /// needs: no guide is not the same thing as a guide that leads nowhere.
     let target: String?
+    /// How wide the band must be to catch a press from any column. Zero asks the
+    /// layout for it, which is only right when the band spans a full-width row:
+    /// a band over a row that holds one card was 251pt wide, so a press from a
+    /// tab that sat to the right of that card never met it — measured on 分类.
+    var width: CGFloat = 0
     let height: CGFloat
 
     /// The height a band wants at a screen's or a row's edge: tall enough to be
@@ -200,6 +205,12 @@ struct FocusGuideStrip: UIViewRepresentable {
         let guide = UIFocusGuide()
         guide.isEnabled = false
         host.addLayoutGuide(guide)
+        // Aim it here as well as in `updateUIView`: a screen that appears and is
+        // not redrawn afterwards never gets an update pass, and a band left
+        // disabled is a press that goes back to geometry. Measured: the 分类 tab
+        // on launch swallowed a down press with every band created but never
+        // aimed.
+        apply(to: guide, in: host)
         NSLayoutConstraint.activate([
             guide.leadingAnchor.constraint(equalTo: host.leadingAnchor),
             guide.trailingAnchor.constraint(equalTo: host.trailingAnchor),
@@ -212,6 +223,10 @@ struct FocusGuideStrip: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         guard let guide = context.coordinator.guide else { return }
+        apply(to: guide, in: uiView)
+    }
+
+    private func apply(to guide: UIFocusGuide, in host: UIView) {
         let environment = anchors.view(for: target)
         guide.preferredFocusEnvironments = [environment].compactMap { $0 }
         guide.isEnabled = environment != nil
@@ -219,6 +234,6 @@ struct FocusGuideStrip: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView,
                       context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? TVTheme.tile, height: height)
+        CGSize(width: width > 0 ? width : (proposal.width ?? TVTheme.tile), height: height)
     }
 }
