@@ -73,8 +73,7 @@ POST 的签名已破解：`payload = md5(原始 body 字节)`，其余与 GET �
 多选批量、新建/加入相册、人物详情也都接上了。
 
 还没做：上传（差一对 `token`/`secret` 凭证）、创建分享、场景/标签/地点的详情
-（服务端忽略这些筛选参数）。
-详见 `PROGRESS.md`。
+（服务端忽略这些筛选参数）。接口上的坑都记在 [`docs/api-notes.md`](docs/api-notes.md)。
 
 ## 验证用的调试开关（仅 DEBUG 构建）
 
@@ -86,4 +85,16 @@ KINO_COOKIE="osrt=…; ost=…" KINO_SECTION=trash KINO_OPEN=1 ./build/Kino.app/
 
 ## 还没做
 
-回收站、搜索、上传、多选批量操作、分享链接管理、收藏夹。视频播放的鉴权头用的是未公开键，还要真机验一次。详见 `PROGRESS.md`。
+上传、创建分享、场景/标签/地点的详情（服务端忽略这些筛选参数）。
+视频播放的鉴权头用的是未公开键，还要真机验一次。
+
+## 文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/architecture.md`](docs/architecture.md) | 两个 target 怎么切分，数据层与视图层的边界 |
+| [`docs/api-notes.md`](docs/api-notes.md) | fnOS 接口实测记录：签名、信封、三个会骗人的接口 |
+| [`docs/login.md`](docs/login.md) | 登录：WebView 会话与原生 RSA/AES 两条路 |
+| [`docs/live-photo.md`](docs/live-photo.md) | 实况照片的动态怎么取、为什么要走回环代理 |
+| [`docs/building.md`](docs/building.md) | 构建 macOS 与 tvOS，模拟器的验证开关 |
+| [`docs/install-apple-tv.md`](docs/install-apple-tv.md) | 装到 Apple TV：atvloadly 的 API 流程与踩过的坑 |

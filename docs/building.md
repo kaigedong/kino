@@ -34,7 +34,8 @@ tvOS has no SwiftPM target: the script compiles `Sources/Kino/Net`,
 `Sources/Kino/Model` and `Sources/KinoTV` as one module with `swiftc`, then
 writes an Xcode-shaped Info.plist and, when present, compiles the asset
 catalog. The `.ipa` is intentionally unsigned; a sideloading tool re-signs it
-with your own certificate and team.
+with your own certificate and team. The actual install flow, and the traps in
+it, are in [install-apple-tv.md](install-apple-tv.md).
 
 Deployment floor is 26.0. `KINO_TVOS_MIN=27.0` raises it, and the SDK version
 is used for the `DT*` keys. If a build refuses to install on tvOS 26, check
