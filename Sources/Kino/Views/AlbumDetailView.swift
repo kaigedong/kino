@@ -12,7 +12,9 @@ struct AlbumDetailView: View {
     @State private var days: [TimelineDay] = []
     @State private var photos: [Photo] = []
     @State private var loading = true
-    @State private var note: String?
+    @State private var failure: String?
+    // Part of the `.task` id so a retry restarts the load.
+    @State private var attempt = 0
 
     var body: some View {
         ScrollView {
@@ -21,14 +23,17 @@ struct AlbumDetailView: View {
 
                 if loading {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 160)
+                } else if let failure {
+                    failureState(failure)
                 } else if !days.isEmpty, let client = model.client {
-                    // A growth album has its own timeline service that carries
-                    // the child's age per day.
                     ForEach(days) { day in
                         AlbumDaySection(
                             day: day,
                             albumId: album.albumId,
                             client: client,
+                            // The day grid keeps its photos in its own state, out
+                            // of the album's load; a write has to reach it here.
+                            revision: model.contentRevision,
                             selectedIds: model.selectedIds,
                             onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil
                         ) { list, index in
@@ -36,9 +41,6 @@ struct AlbumDetailView: View {
                         }
                     }
                 } else if !photos.isEmpty, let client = model.client {
-                    // An ordinary album lists its photos through the gallery
-                    // endpoint scoped by album_id — one endpoint for every
-                    // listing in the app.
                     PhotoDayList(
                         photos: photos,
                         client: client,
@@ -48,14 +50,44 @@ struct AlbumDetailView: View {
                     ) { list, index in
                         model.open(list, at: index)
                     }
-                } else if let note {
-                    Text(note)
+                } else {
+                    Text("这个相册是空的")
                         .font(Theme.body).foregroundStyle(.secondary)
-                        .padding(.horizontal, Theme.gutter)
+                        .frame(maxWidth: .infinity, minHeight: 160)
                 }
             }
             .padding(.bottom, Theme.sectionGap)
         }
+        .task(id: "\(album.albumId)-\(attempt)") { await load() }
+    }
+
+    private func load() async {
+        defer { loading = false }
+        guard let client = model.client else { failure = "还没有登录会话。"; return }
+        failure = nil
+        days = []
+        photos = []
+        do {
+            // Only a growth album has a day index; every other album, and one the
+            // server has no index for, comes back as a single list.
+            if album.isBabyAlbum, let page = await client.albumTimeline(albumId: album.albumId) {
+                days = page.list ?? []
+            } else {
+                photos = try await client.albumPhotos(albumId: album.albumId).list ?? []
+            }
+        } catch {
+            failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    private func failureState(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("相册没能加载").font(Theme.title)
+            Text(message).font(Theme.body).foregroundStyle(.secondary)
+            Button("重试") { loading = true; attempt += 1 }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.gutter)
     }
 
     private var header: some View {
@@ -80,6 +112,9 @@ struct AlbumDaySection: View {
     let day: TimelineDay
     let albumId: Int
     let client: FnOSClient
+    /// Bumped by every successful write in the album, so this day refetches
+    /// instead of keeping a photo that was just trashed.
+    let revision: Int
     var selectedIds: Set<Int> = []
     var onToggle: ((Photo) -> Void)? = nil
     let onOpen: ([Photo], Int) -> Void
@@ -87,17 +122,10 @@ struct AlbumDaySection: View {
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
-    private static let dayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEEE"
-        return f
-    }()
-
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(day.date.map { Self.dayFormatter.string(from: $0) } ?? "\(day.month)月\(day.day)日")
+                Text(day.date.map { DayFormat.headline.string(from: $0) } ?? "\(day.month)月\(day.day)日")
                     .font(Theme.section)
                 if let age = day.ageLabel {
                     Text(age).font(Theme.micro).foregroundStyle(.secondary)
@@ -131,16 +159,18 @@ struct AlbumDaySection: View {
             }
             .padding(.horizontal, Theme.gutter)
         }
-        .task(id: day.id) { await load() }
+        .task(id: "\(day.id)-\(revision)") { await load() }
     }
 
     private func load() async {
-        guard !loaded, let date = day.date else { loaded = true; return }
+        guard let date = day.date else { loaded = true; return }
+        // `revision` in the id means a re-run is a refresh, so no `loaded` guard.
         do {
             let page = try await client.albumDay(
                 albumId: albumId, from: FnOSDate.startOfDay(date), to: FnOSDate.endOfDay(date))
             photos = page.list ?? []
         } catch {
+            guard !Task.isCancelled else { return }
             photos = []
         }
         loaded = true

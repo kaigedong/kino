@@ -197,9 +197,17 @@ final class AppModel {
     var destination: Destination?
     var destinationPhotos: [Photo]?
     var personPhotosCache: [Int: [Photo]] = [:]
+    /// Re-fetches whatever `destination` is showing, so a write can refresh the
+    /// page it was made from without the view knowing which call produced it.
+    @ObservationIgnored private var destinationReload: (() async -> Void)?
 
     func openPerson(_ person: Person) async {
         destination = .person(person)
+        destinationReload = { [weak self] in await self?.loadPerson(person) }
+        await loadPerson(person)
+    }
+
+    private func loadPerson(_ person: Person) async {
         if let cached = personPhotosCache[person.id] {
             destinationPhotos = cached
             return
@@ -220,6 +228,7 @@ final class AppModel {
     func closeDestination() {
         destination = nil
         destinationPhotos = nil
+        destinationReload = nil
     }
 
     // MARK: - Collections
@@ -229,6 +238,11 @@ final class AppModel {
     /// filter parameter for scenes exists anywhere in the API.
     func openSmartCategory(_ category: SmartCategory) async {
         destination = .collection(category.displayName)
+        destinationReload = { [weak self] in await self?.loadSmartCategory(category) }
+        await loadSmartCategory(category)
+    }
+
+    private func loadSmartCategory(_ category: SmartCategory) async {
         destinationPhotos = nil
         guard let client else { return }
         do {
@@ -244,6 +258,11 @@ final class AppModel {
     /// parameter on the gallery listing is accepted and ignored.
     func openMediaCategory(_ category: MediaCategory) async {
         destination = .collection(category.displayName)
+        destinationReload = { [weak self] in await self?.loadMediaCategory(category) }
+        await loadMediaCategory(category)
+    }
+
+    private func loadMediaCategory(_ category: MediaCategory) async {
         destinationPhotos = nil
         guard let client else { return }
         do {
@@ -302,20 +321,45 @@ final class AppModel {
     func disconnect() {
         client = nil
         phase = .connect
+        // Everything below is per-server content, so a reconnect to another NAS
+        // must not be able to render the previous one's library.
         timeline = []; photosByDay = [:]; albums = []; people = []
         tags = []; places = []; scenes = []
-        viewerPhotos = []; viewerIndex = nil; openAlbum = nil; playingVideo = nil
-        favorites = []; trash = []; searchResults = []; shareLinks = []
+        infos = []; mediaCategories = []; shareLinks = []
+        favorites = []; trash = []; searchResults = []
+        aiResults = []; aiQuery = ""; searchQuery = ""
+        destination = nil; destinationPhotos = nil; personPhotosCache = [:]
+        destinationReload = nil
+        isSelecting = false; selectedIds = []; selectionFavoriteFlags = [:]
+        viewerPhotos = []; viewerIndex = nil; viewerContext = .library
+        openAlbum = nil; playingVideo = nil
+        accountName = ""; serverLabel = ""; toast = nil
+        pendingSection = nil
         errorText = nil; statusLine = ""
     }
 
     // MARK: - Loading
 
+    /// The section asked for while `isBusy`, run once the current load ends: a
+    /// dropped request leaves that section empty for good.
+    private var pendingSection: LibrarySection?
+
     func load(_ s: LibrarySection) async {
-        guard let client, !isBusy else { return }
+        guard let client else { return }
+        guard !isBusy else {
+            pendingSection = s   // only the last one matters
+            return
+        }
         isBusy = true
         errorText = nil
-        defer { isBusy = false }
+        defer {
+            isBusy = false
+            if let next = pendingSection {
+                // Cleared first so the rerun cannot queue a copy of itself.
+                pendingSection = nil
+                Task { await load(next) }
+            }
+        }
         do {
             switch s {
             case .photos:
@@ -380,7 +424,11 @@ final class AppModel {
                 let page = try await client.recycleBin()
                 trash = page.list ?? []
             case .mediaTypes:
-                mediaCategories = (try? await client.mediaCategories()) ?? []
+                // Throwing rather than `try?`: the section draws a real error
+                // state with a retry when `errorText` is set, and swallowing the
+                // failure made that path unreachable — a failed fetch looked
+                // like an account with no media types.
+                mediaCategories = try await client.mediaCategories()
             case .search:
                 break   // driven by the query, not by opening the section
             }
@@ -471,9 +519,12 @@ final class AppModel {
     // MARK: - Viewer
 
     func open(_ photos: [Photo], at index: Int, context: ViewerContext = .library) {
+        // The overlay subscripts the list with this index, so neither an empty
+        // list nor an out-of-range index may reach it.
+        guard !photos.isEmpty, photos.indices.contains(index) else { return }
         // A video is not something to look at in a still viewer; hand it to the
         // player instead of opening a frame of it.
-        if photos.indices.contains(index), photos[index].isVideo {
+        if photos[index].isVideo {
             playingVideo = photos[index]
             return
         }
@@ -484,13 +535,25 @@ final class AppModel {
 
     // MARK: - Writes
 
+    /// Bumped after every successful write. Album, person and collection photos
+    /// live in the views, out of `load(section)`'s reach; this is their signal.
+    private(set) var contentRevision = 0
+
     /// Every write refreshes the section that is on screen. Without that the
     /// photograph stays where it was after being trashed, which reads as the
     /// action having failed.
     private func afterWrite(_ note: String) async {
         toast = note
+        // Not rebuilt by `load(section)`: left alone, the cache puts a deleted
+        // photograph back on screen.
+        destinationPhotos = nil
+        personPhotosCache = [:]
+        contentRevision += 1
         await load(section)
         if section == .photos { photosByDay = [:] }
+        // After the section reload, so the page a write was made from refills
+        // instead of sitting on CollectionDetailView's loading row.
+        await destinationReload?()
     }
 
     func toggleFavorite(_ photo: Photo) async {
@@ -555,7 +618,8 @@ final class AppModel {
         }
     }
 
-    func closeViewer() { viewerIndex = nil }
+    /// Also drops the list, which a closed viewer would otherwise pin in memory.
+    func closeViewer() { viewerIndex = nil; viewerPhotos = [] }
 
     func step(_ delta: Int) {
         guard let i = viewerIndex else { return }

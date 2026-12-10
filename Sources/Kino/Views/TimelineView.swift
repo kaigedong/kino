@@ -19,11 +19,26 @@ struct TimelineView: View {
     var body: some View {
         Group {
             if model.timeline.isEmpty {
-                EmptyState(
-                    symbol: "photo.on.rectangle.angled",
-                    title: model.isBusy ? "正在读取时间轴…" : "还没有照片",
-                    detail: model.errorText ?? "服务器报告时间轴为空。"
-                )
+                // `load` answers a failed fetch with an empty timeline, so an
+                // empty list is not the same claim as "there are no photos".
+                // Only the error text tells them apart, and only a failure is
+                // worth offering a retry for.
+                if let error = model.errorText {
+                    EmptyState(
+                        symbol: "exclamationmark.triangle",
+                        title: "读取时间轴失败",
+                        detail: error,
+                        action: EmptyState.Action(title: "重试", run: {
+                            Task { await model.load(.photos) }
+                        })
+                    )
+                } else {
+                    EmptyState(
+                        symbol: "photo.on.rectangle.angled",
+                        title: model.isBusy ? "正在读取时间轴…" : "还没有照片",
+                        detail: "服务器报告时间轴为空。"
+                    )
+                }
             } else {
                 ScrollView {
                     // Months stay `Section`s in one lazy stack so each day is
@@ -39,7 +54,16 @@ struct TimelineView: View {
                                             day: day,
                                             client: client,
                                             selectedIds: model.selectedIds,
-                                            onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil
+                                            onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil,
+                                            // Right-click is the Mac muscle memory for
+                                            // these two, and the cell is the only place
+                                            // that knows which photo was clicked.
+                                            favoriteAction: { photo in
+                                                Task { await model.toggleFavorite(photo) }
+                                            },
+                                            trashAction: { photo in
+                                                Task { await model.moveToTrash(photo) }
+                                            }
                                         ) { photos, index in
                                             model.open(photos, at: index)
                                         }
@@ -112,6 +136,15 @@ struct EmptyState: View {
     let symbol: String
     let title: String
     let detail: String
+    /// Only set when the emptiness is really a failure. An empty library is a
+    /// finished state, not a broken one, so offering "重试" there would suggest
+    /// the app knows something it does not.
+    var action: Action? = nil
+
+    struct Action {
+        let title: String
+        let run: () -> Void
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -124,6 +157,11 @@ struct EmptyState: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
+            if let action {
+                Button(action.title, action: action.run)
+                    .controlSize(.large)
+                    .padding(.top, 6)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

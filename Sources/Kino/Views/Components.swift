@@ -85,6 +85,17 @@ extension View {
     }
 }
 
+/// One day heading, one format. Three copies of this formatter had drifted into
+/// three files, so a change to how a date reads meant finding all of them.
+enum DayFormat {
+    static let headline: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEEE"
+        return f
+    }()
+}
+
 /// One photo in a grid. Restrained at rest; on hover it lifts with a hairline
 /// and a shadow rather than drawing a selection frame. On a Mac the pointer is
 /// the focus ring.
@@ -96,6 +107,11 @@ struct PhotoCell: View {
     /// rather than deciding per tap.
     var onToggle: (() -> Void)? = nil
     var isSelected: Bool = false
+    /// Per-photo menu actions, supplied by whatever owns the write. Optional so
+    /// a grid that offers no menu (or cannot write) needs no wiring at all.
+    var favoriteAction: (() -> Void)? = nil
+    var trashLabel: String? = nil
+    var trashAction: (() -> Void)? = nil
     let onOpen: () -> Void
 
     @State private var hovering = false
@@ -158,6 +174,18 @@ struct PhotoCell: View {
             .animation(Theme.spring, value: hovering)
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if let favoriteAction {
+                Button(photo.isFavorite ? "取消收藏" : "收藏", action: favoriteAction)
+            }
+            if let trashAction {
+                // A custom label means the caller is offering something other
+                // than the destructive "move to trash" (restore, for instance).
+                Button(trashLabel ?? "移到回收站",
+                       role: trashLabel == nil ? .destructive : nil,
+                       action: trashAction)
+            }
+        }
         .onHover { hovering = $0 }
         .help(photo.fileName ?? "")
         // A grid of unlabelled buttons is unusable with VoiceOver, and an
@@ -185,6 +213,11 @@ struct DayBlock: View {
     let client: FnOSClient
     var selectedIds: Set<Int> = []
     var onToggle: ((Photo) -> Void)? = nil
+    /// Passed straight to each cell, which is the only place that knows which
+    /// photo a right-click landed on.
+    var favoriteAction: ((Photo) -> Void)? = nil
+    var trashLabel: String? = nil
+    var trashAction: ((Photo) -> Void)? = nil
     let onOpen: (Int) -> Void
 
     var body: some View {
@@ -211,7 +244,10 @@ struct DayBlock: View {
                         photo: photo,
                         client: client,
                         onToggle: onToggle.map { toggle in { toggle(photo) } },
-                        isSelected: selectedIds.contains(photo.id)
+                        isSelected: selectedIds.contains(photo.id),
+                        favoriteAction: favoriteAction.map { action in { action(photo) } },
+                        trashLabel: trashLabel,
+                        trashAction: trashAction.map { action in { action(photo) } }
                     ) { onOpen(index) }
                     .photoAspect(photo.aspect)
                 }
@@ -224,15 +260,8 @@ struct DayBlock: View {
     private var headline: String {
         if let label { return label }
         guard let date else { return "—" }
-        return Self.headlineFormatter.string(from: date)
+        return DayFormat.headline.string(from: date)
     }
-
-    static let headlineFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEEE"
-        return f
-    }()
 }
 
 /// Groups a flat photo list into days, newest first, and keeps one index space
@@ -244,6 +273,10 @@ struct PhotoDayList: View {
     var emptyNote: String = "没有可显示的照片"
     var selectedIds: Set<Int> = []
     var onToggle: ((Photo) -> Void)? = nil
+    /// Forwarded to every cell; nil leaves the grid without a context menu.
+    var favoriteAction: ((Photo) -> Void)? = nil
+    var trashLabel: String? = nil
+    var trashAction: ((Photo) -> Void)? = nil
     let onOpen: ([Photo], Int) -> Void
 
     private struct Group: Identifiable {
@@ -295,7 +328,10 @@ struct PhotoDayList: View {
                         photos: g.items,
                         client: client,
                         selectedIds: selectedIds,
-                        onToggle: onToggle
+                        onToggle: onToggle,
+                        favoriteAction: favoriteAction,
+                        trashLabel: trashLabel,
+                        trashAction: trashAction
                     ) { local in
                         onOpen(photos, g.start + local)
                     }
@@ -310,26 +346,25 @@ struct PhotoDayList: View {
 /// as justified rows. The age badge belongs to a growth album, which has its own
 /// day type (`AlbumDaySection`); the general timeline has no ages.
 struct DaySection: View {
+    @Environment(AppModel.self) private var model
+
     let day: TimelineDay
     let client: FnOSClient
     var selectedIds: Set<Int> = []
     var onToggle: ((Photo) -> Void)? = nil
+    /// Forwarded to every cell; nil leaves the grid without a context menu.
+    var favoriteAction: ((Photo) -> Void)? = nil
+    var trashLabel: String? = nil
+    var trashAction: ((Photo) -> Void)? = nil
     let onOpen: ([Photo], Int) -> Void
 
     @State private var photos: [Photo] = []
     @State private var loaded = false
 
-    private static let dayFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEEE"
-        return f
-    }()
-
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(day.date.map { Self.dayFormatter.string(from: $0) } ?? "\(day.month)月\(day.day)日")
+                Text(day.date.map { DayFormat.headline.string(from: $0) } ?? "\(day.month)月\(day.day)日")
                     .font(Theme.section)
                 Spacer(minLength: 0)
                 if let n = day.itemCount, n > 0 {
@@ -341,7 +376,9 @@ struct DaySection: View {
             content
                 .padding(.horizontal, Theme.gutter)
         }
-        .task(id: day.id) { await load() }
+        // The grid is fetched once and kept here, out of `load(section)`'s
+        // reach, so a write has to be part of the id or a trashed photo stays.
+        .task(id: "\(day.id)-\(model.contentRevision)") { await load() }
     }
 
     @ViewBuilder
@@ -369,20 +406,27 @@ struct DaySection: View {
                 photo: photo,
                 client: client,
                 onToggle: onToggle.map { toggle in { toggle(photo) } },
-                isSelected: selectedIds.contains(photo.id)
+                isSelected: selectedIds.contains(photo.id),
+                favoriteAction: favoriteAction.map { action in { action(photo) } },
+                trashLabel: trashLabel,
+                trashAction: trashAction.map { action in { action(photo) } }
             ) { onOpen(photos, index) }
             .photoAspect(photo.aspect)
         }
     }
 
     private func load() async {
-        guard !loaded else { return }
         guard let date = day.date else { loaded = true; return }
+        // No `loaded` guard any more: the task id carries the write revision, so
+        // a re-run is a refresh and must actually re-fetch.
         do {
             let page = try await client.gallery(
                 from: FnOSDate.startOfDay(date), to: FnOSDate.endOfDay(date))
             photos = page.list ?? []
         } catch {
+            // A cancelled task left its day alone; wiping here emptied the grid
+            // of a day that had merely scrolled away.
+            guard !Task.isCancelled else { return }
             photos = []
         }
         loaded = true

@@ -60,16 +60,25 @@ struct SearchView: View {
 
             if model.isBusy {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+            } else if results.isEmpty, !currentQuery.isEmpty, let error = model.errorText {
+                // A failed search also leaves `results` empty, so the error text
+                // has to be a state of its own. Cleared query, cleared card: the
+                // message belongs to the term it failed on.
+                EmptyState(
+                    symbol: "exclamationmark.triangle",
+                    title: mode == .keyword ? "搜索失败" : "AI 搜索失败",
+                    detail: error,
+                    action: EmptyState.Action(title: "重试", run: { submit() })
+                )
             } else if results.isEmpty {
                 EmptyState(
                     symbol: mode == .keyword ? "magnifyingglass" : "sparkles",
                     title: currentQuery.isEmpty ? "搜索你的相册" : "没有匹配的照片",
-                    detail: model.errorText
-                        ?? (currentQuery.isEmpty
-                            ? (mode == .keyword
-                                ? "输入关键词后按回车。服务器按文件名、标签和地点匹配。"
-                                : "用一句话描述画面，服务器按图像内容匹配。")
-                            : "换一种说法试试。")
+                    detail: currentQuery.isEmpty
+                        ? (mode == .keyword
+                            ? "输入关键词后按回车。服务器按文件名、标签和地点匹配。"
+                            : "用一句话描述画面，服务器按图像内容匹配。")
+                        : "换一种说法试试。"
                 )
             } else if let client = model.client {
                 ScrollView {
@@ -78,7 +87,13 @@ struct SearchView: View {
                         client: client,
                         emptyNote: "没有匹配的照片",
                         selectedIds: model.selectedIds,
-                        onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil
+                        onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil,
+                        favoriteAction: { photo in
+                            Task { await model.toggleFavorite(photo) }
+                        },
+                        trashAction: { photo in
+                            Task { await model.moveToTrash(photo) }
+                        }
                     ) { photos, index in
                         model.open(photos, at: index)
                     }
@@ -113,10 +128,28 @@ struct PhotoListSection: View {
     let emptyDetail: String
     var context: AppModel.ViewerContext = .library
 
+    /// These are the only two lists this section serves, each with its own load,
+    /// so the retry can be derived instead of threading the section through the
+    /// caller as a second source of truth.
+    private var reload: LibrarySection {
+        context == .trash ? .trash : .favorites
+    }
+
     var body: some View {
         Group {
             if photos.isEmpty {
-                EmptyState(symbol: symbol, title: emptyTitle, detail: model.errorText ?? emptyDetail)
+                if let error = model.errorText {
+                    EmptyState(
+                        symbol: "exclamationmark.triangle",
+                        title: "读取失败",
+                        detail: error,
+                        action: EmptyState.Action(title: "重试", run: {
+                            Task { await model.load(reload) }
+                        })
+                    )
+                } else {
+                    EmptyState(symbol: symbol, title: emptyTitle, detail: emptyDetail)
+                }
             } else if let client = model.client {
                 ScrollView {
                     PhotoDayList(
@@ -124,7 +157,23 @@ struct PhotoListSection: View {
                         client: client,
                         emptyNote: "没有照片",
                         selectedIds: model.selectedIds,
-                        onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil
+                        onToggle: model.isSelecting ? { model.toggleSelection($0) } : nil,
+                        // In the bin the two useful verbs are different: a photo
+                        // there has nothing to favourite, and the second item
+                        // is 恢复 instead of another move.
+                        favoriteAction: context == .trash ? nil : { photo in
+                            Task { await model.toggleFavorite(photo) }
+                        },
+                        trashLabel: context == .trash ? "恢复" : nil,
+                        trashAction: { photo in
+                            Task {
+                                if context == .trash {
+                                    await model.restore(photo)
+                                } else {
+                                    await model.moveToTrash(photo)
+                                }
+                            }
+                        }
                     ) { list, index in
                         model.open(list, at: index, context: context)
                     }
@@ -134,74 +183,3 @@ struct PhotoListSection: View {
     }
 }
 
-/// 分享链接. A share is a real object on the server, with a URL, a cover and a
-/// lifetime; the app shows what exists and lets the link be copied, which is the
-/// read half of the feature.
-struct ShareLinksView: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Group {
-            if model.shareLinks.isEmpty {
-                EmptyState(
-                    symbol: "link",
-                    title: "还没有分享链接",
-                    detail: model.errorText ?? "在飞牛网页端创建分享后，这里会列出来。"
-                )
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(model.shareLinks) { link in
-                            row(link)
-                        }
-                    }
-                    .padding(Theme.gutter)
-                }
-            }
-        }
-        .task { await model.loadShareLinks() }
-    }
-
-    private func row(_ link: ShareLink) -> some View {
-        HStack(spacing: 12) {
-            Color.clear
-                .frame(width: 56, height: 56)
-                .overlay {
-                    if let path = link.coverPath, let client = model.client {
-                        Thumbnail(path: path, client: client)
-                    } else {
-                        Image(systemName: "link").foregroundStyle(.tertiary)
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(link.name ?? "未命名分享").font(Theme.body.weight(.medium))
-                HStack(spacing: 6) {
-                    Text("\(link.count) 项")
-                    if let to = link.validTo, to > 0 {
-                        let date = Date(timeIntervalSince1970: TimeInterval(to))
-                        Text("· 有效期至 \(date.formatted(date: .abbreviated, time: .omitted))")
-                    } else {
-                        Text("· 永久有效")
-                    }
-                }
-                .font(Theme.micro)
-                .foregroundStyle(.tertiary)
-                if let url = link.url {
-                    Text(url).font(Theme.micro).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-            if let url = link.url {
-                Button("复制链接") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(url, forType: .string)
-                }
-                .controlSize(.regular)
-            }
-        }
-        .padding(10)
-        .background(.quaternary.opacity(0.25), in: .rect(cornerRadius: 12))
-    }
-}

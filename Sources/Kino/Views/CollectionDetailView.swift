@@ -4,6 +4,8 @@ import SwiftUI
 /// inside the scroll container across loading, empty, and populated states so
 /// the title never shifts when the photo list arrives.
 struct CollectionDetailView: View {
+    @Environment(AppModel.self) private var model
+
     let title: String
     /// A quiet second line under the title: an item count, a place name, a
     /// person's photo count. Nil hides the line.
@@ -22,15 +24,32 @@ struct CollectionDetailView: View {
 
                 if let photos {
                     if photos.isEmpty {
-                        Text("这个分类下还没有照片。")
-                            .font(Theme.body)
-                            .foregroundStyle(.secondary)
+                        if let failure {
+                            EmptyState(
+                                symbol: "exclamationmark.triangle",
+                                title: "读取照片失败",
+                                detail: failure,
+                                action: retry.map { EmptyState.Action(title: "重试", run: $0) }
+                            )
+                            .frame(minHeight: 200)
                             .padding(.horizontal, Theme.gutter)
+                        } else {
+                            Text("这个分类下还没有照片。")
+                                .font(Theme.body)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, Theme.gutter)
+                        }
                     } else {
                         PhotoDayList(
                             photos: photos,
                             client: client,
                             emptyNote: "这个分类下还没有照片。",
+                            favoriteAction: { photo in
+                                Task { await model.toggleFavorite(photo) }
+                            },
+                            trashAction: { photo in
+                                Task { await model.moveToTrash(photo) }
+                            },
                             onOpen: onOpen
                         )
                     }
@@ -43,6 +62,26 @@ struct CollectionDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, Theme.sectionGap)
         }
+    }
+
+    /// Empty is ambiguous on this page: the model answers a failed request with
+    /// `[]`, so "nothing in this collection" and "the request never landed" look
+    /// identical. For a person the photo cache is the witness — a successful
+    /// load stores the list (even an empty one), a failure stores nothing.
+    private var failure: String? {
+        guard let photos, photos.isEmpty else { return nil }
+        guard case .person(let person)? = model.destination,
+              model.personPhotosCache[person.id] == nil else { return nil }
+        return model.toast ?? "读取照片失败。"
+    }
+
+    /// Only a person is re-fetchable from here. A scene or media-type page is
+    /// re-run by its own private loader in the model (`destinationReload`), so
+    /// those pages show the reason but no button rather than a button that
+    /// cannot do the right request.
+    private var retry: (() -> Void)? {
+        guard case .person(let person)? = model.destination else { return nil }
+        return { Task { await model.openPerson(person) } }
     }
 
     private var header: some View {
@@ -139,4 +178,6 @@ struct CollectionDetailView: View {
         client: client
     ) { _, _ in }
     .frame(width: 900, height: 600)
+    // The page reads the model to tell a failed load from an empty collection.
+    .environment(AppModel())
 }

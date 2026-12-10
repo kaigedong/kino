@@ -62,9 +62,9 @@ struct NewAlbumSheet: View {
 }
 
 /// 选择相册. A list of the albums the caller already has, so picking one is a
-/// pure lookup with no round trip. Selection drives the callback: a click and
-/// an arrow-key + Return are the same gesture, which is what keeps the list
-/// keyboard-navigable without a hand-rolled focus ring.
+/// pure lookup with no round trip. Moving the selection is not a decision: the
+/// arrows are for looking, and 加入 — or a double click — is for choosing, so a
+/// key that only marks a row cannot close the sheet by accident.
 struct AlbumPickerSheet: View {
     let albums: [Album]
     let photoCount: Int
@@ -93,28 +93,43 @@ struct AlbumPickerSheet: View {
             } else {
                 List(selection: $selection) {
                     ForEach(albums) { album in
-                        row(album).tag(album.id)
+                        row(album)
+                            .tag(album.id)
+                            // A double click is an answer, a single click is
+                            // only the selection the arrows also move.
+                            .simultaneousGesture(TapGesture(count: 2).onEnded { onPick(album) })
                     }
                 }
                 .listStyle(.inset)
                 .frame(minHeight: 160, maxHeight: 360)
-                .onChange(of: selection) { _, picked in
-                    guard let picked, let album = albums.first(where: { $0.id == picked }) else { return }
-                    onPick(album)
-                }
             }
 
             Divider().opacity(0.4)
 
-            HStack {
+            HStack(spacing: 10) {
                 Spacer(minLength: 0)
                 Button("取消", action: onCancel)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("取消")
+                Button("加入") {
+                    guard let chosen = picked else { return }
+                    onPick(chosen)
+                }
+                .buttonStyle(.glassProminent)
+                // Return is the third way to confirm: the keyboard can move the
+                // selection without that movement choosing anything.
+                .keyboardShortcut(.defaultAction)
+                .disabled(picked == nil)
+                .accessibilityLabel("加入所选相册")
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
         }
         .frame(width: 420)
+    }
+
+    private var picked: Album? {
+        guard let selection else { return nil }
+        return albums.first { $0.id == selection }
     }
 
     private func row(_ album: Album) -> some View {
