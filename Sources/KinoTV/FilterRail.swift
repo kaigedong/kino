@@ -1,29 +1,5 @@
 import SwiftUI
 
-/// How far the content area sits from the screen's left edge — the tvOS
-/// safe-area inset, measured rather than assumed (a hard-coded 90 would be
-/// wrong on the next device type).
-private struct RailEdgeKey: EnvironmentKey {
-    static let defaultValue: CGFloat = 0
-}
-
-extension EnvironmentValues {
-    /// The rail, and the tab it collapses into, are drawn *outside* the safe
-    /// area: a side panel that floats a thumb's width off the border is a card,
-    /// not a rail. The panel is shifted left by exactly this much.
-    var railEdge: CGFloat {
-        get { self[RailEdgeKey.self] }
-        set { self[RailEdgeKey.self] = newValue }
-    }
-}
-
-private struct RailEdgePreference: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
 /// 范围: the whole library, or the photographs someone collected.
 ///
 /// Only the photos tab offers this. On a pushed list 收藏 would mean "leave this
@@ -342,9 +318,6 @@ struct FilterPill: View {
     /// ordinary capsule in the header.
     var flush = false
 
-    /// How far the content sits from the screen edge. The tab is drawn outside
-    /// it so it can reach the border itself.
-    @Environment(\.railEdge) private var railEdge
     /// Bumped when the tab should bounce. A number rather than a Bool because the
     /// bounce has to fire on every change, including two in a row.
     @State private var pop = 0
@@ -376,9 +349,9 @@ struct FilterPill: View {
                 SpringKeyframe(1, duration: 0.5, spring: .bouncy)
             }
         }
-        // Only the flush one sits outside the safe area; the inline one is
-        // already where the header row put it.
-        .offset(x: flush ? -railEdge : 0)
+        // The flush one is moved to the border by whoever places it (the offset
+        // has to be measured against that host, not guessed here); the inline
+        // one is already where the header row put it.
         .accessibilityLabel(Text(narrowing.map { "\(title)，\($0)" } ?? title))
         .onChange(of: open) { _, isOpen in
             if !isOpen { pop += 1 }
@@ -441,8 +414,6 @@ struct FilterRailLayer<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @Environment(FocusRelay.self) private var relay
-    /// The safe-area inset the list sits on. The rail is drawn outside it.
-    @State private var edge: CGFloat = 0
 
     private var offers: Bool { FilterRail.offers(types: types, scope: scope) }
 
@@ -463,27 +434,24 @@ struct FilterRailLayer<Content: View>: View {
                 Color.black.opacity(0.45)
                     .transition(.opacity)
 
-                FilterRail(scope: scope, chosenScope: $chosenScope, chosenType: $chosenType,
-                           types: types, onDismiss: dismiss)
-                    .padding(.vertical, 8)
-                    // The sheet's leading side *is* the screen edge: the panel is
-                    // pushed left by exactly the safe-area inset the list sits on.
-                    .offset(x: -edge)
-                    // Slides in from the left edge it lives on and overshoots a
-                    // little on the way (see `TVTheme.bouncy`): the panel is the
-                    // pill, opened out, so it arrives the way the pill leaves.
-                    .transition(.move(edge: .leading).combined(with: .opacity))
+                // Measured against the host rather than assumed from a safe-area
+                // constant: the panel's own leading edge is cancelled out, so the
+                // glass lands on the border whatever inset the screen has. The
+                // offset moves the panel inside the probe, so probing cannot
+                // feed back into itself.
+                GeometryReader { host in
+                    FilterRail(scope: scope, chosenScope: $chosenScope, chosenType: $chosenType,
+                               types: types, onDismiss: dismiss)
+                        .padding(.vertical, 8)
+                        .offset(x: -host.frame(in: .global).minX)
+                        // Slides in from the left edge it lives on and overshoots
+                        // a little on the way (see `TVTheme.bouncy`): the panel is
+                        // the pill, opened out, so it arrives as the pill leaves.
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
             }
         }
         .animation(TVTheme.bouncy, value: open)
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(key: RailEdgePreference.self,
-                                       value: proxy.frame(in: .global).minX)
-            }
-        )
-        .onPreferenceChange(RailEdgePreference.self) { edge = $0 }
-        .environment(\.railEdge, edge)
         // Play/Pause is the shortcut with no visible control of its own: the
         // pill says the rail exists, and this is the same rail without lifting a
         // hand to the top of the list.

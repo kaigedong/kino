@@ -96,10 +96,17 @@ struct TimelineScreen: View {
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
             .overlay(alignment: .topLeading) {
-                FilterPill(title: "照片", count: countLabel,
-                           scope: scope, type: type, open: railOpen,
-                           flush: true)
-                    .padding(.top, TVTheme.topPadding)
+                // The tab hangs off the border itself, so it is pulled left by
+                // exactly the distance its host sits from it: a safe-area
+                // constant would be wrong on the next device, and guessing it
+                // here is what left the tab a thumb's width off the edge.
+                GeometryReader { host in
+                    FilterPill(title: "照片", count: countLabel,
+                               scope: scope, type: type, open: railOpen,
+                               flush: true)
+                        .padding(.top, TVTheme.topPadding)
+                        .offset(x: -host.frame(in: .global).minX)
+                }
             }
         }
         .task {

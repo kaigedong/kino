@@ -198,10 +198,16 @@ struct LibraryTabs: View {
     /// （和它下面的网格同一列），按钮贴在右缘，两者都在同一条上边线里——所以
     /// 它读起来是"标签栏旁边的一个按钮"，而不是一个被拉长了的标签栏。
     private var tabBar: some View {
-        HStack(spacing: 18) {
+        // The sections are the page's title bar, so they sit on the window's
+        // centre line the way the system apps put theirs; the search button
+        // keeps the trailing corner and is layered rather than spaced, so it
+        // cannot pull the title off centre.
+        ZStack {
             sectionCapsule
-            Spacer(minLength: 24)
-            searchButton
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                searchButton
+            }
         }
         // 见 `barBlocked`：浮层在的时候标签栏不能接焦点，否则被关掉的内容会把
         // 焦点甩给它，分区跟着换。
