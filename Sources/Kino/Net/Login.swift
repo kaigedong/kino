@@ -99,6 +99,50 @@ enum NativeLogin {
         )
     }
 
+    // MARK: - Sign out
+
+    /// Deletes every cookie this server left on the device.
+    ///
+    /// Signing out clears the vault, but the session itself is not in the vault:
+    /// the ticket exchange writes `osrt` and `ost` into
+    /// `HTTPCookieStorage.shared` (see `makeSession`), and that store is per-app
+    /// and persisted. Left alone, the cookies outlive the password that earned
+    /// them: the next start can still reach the server, and the next person to
+    /// open the app inherits a signed-in session.
+    ///
+    /// Deliberately not `@MainActor`: the store synchronises its own access, and
+    /// both sign-out paths should be able to call this without gaining an
+    /// isolation requirement.
+    static func purgeSessionCookies(for base: URL) {
+        guard let host = base.host, !host.isEmpty else { return }
+        purgeSessionCookies(host: host)
+    }
+
+    /// The sign-out paths keep the server as a host string (`AppModel.serverLabel`,
+    /// `SessionVault.Identity.base`), so the URL form above is a convenience, not
+    /// the only way in.
+    static func purgeSessionCookies(host: String) {
+        let host = host.lowercased()
+        guard !host.isEmpty else { return }
+        let store = HTTPCookieStorage.shared
+        // `cookies(for:)` filters by URL, which skips a cookie whose domain or path
+        // does not cover that URL — close to the ones a stale session leaves
+        // behind. Matching the cookie's own domain is what makes this leave none.
+        for cookie in store.cookies ?? [] where domain(of: cookie, covers: host) {
+            store.deleteCookie(cookie)
+        }
+    }
+
+    /// A cookie's `domain` is `host` for a host-only cookie and `.host` for a
+    /// domain cookie; both cover the host itself and, for the latter, everything
+    /// below it.
+    private static func domain(of cookie: HTTPCookie, covers host: String) -> Bool {
+        var domain = cookie.domain.lowercased()
+        if domain.hasPrefix(".") { domain.removeFirst() }
+        guard !domain.isEmpty else { return false }
+        return host == domain || host.hasSuffix("." + domain)
+    }
+
     // MARK: - Transport
 
     private static func makeSession(base: URL) -> URLSession {

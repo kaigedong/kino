@@ -20,7 +20,12 @@ import Network
 final class StreamProxy {
 
     private let client: FnOSClient
+    /// `listener` and `port` belong to `queue` alone: the state handler runs there
+    /// and is the only place the bound port is learned, so a start on the main
+    /// thread and a URL read on a player's thread both go through `onQueue`
+    /// instead of touching them.
     private var listener: NWListener?
+    private var port: UInt16 = 0
     /// Total length per stream path, learned from the first response so the
     /// player's follow-up range requests get a correct Content-Range.
     private var knownLength: [String: Int64] = [:]
@@ -28,8 +33,9 @@ final class StreamProxy {
     /// the next request, which are different threads.
     private let lengthLock = NSLock()
     private let logs = ProcessInfo.processInfo.environment["KINO_PROXY_LOG"] == "1"
-    private(set) var port: UInt16 = 0
     private let queue = DispatchQueue(label: "app.kino.streamproxy")
+    /// Lets `onQueue` tell whether the caller is already running on `queue`.
+    private static let queueToken = DispatchSpecificKey<UInt8>()
 
     /// How much of an open-ended request one response may carry. "Give me the
     /// rest of the file" on a 200 MB video would hold the link for half a minute
@@ -39,65 +45,120 @@ final class StreamProxy {
 
     init(client: FnOSClient) {
         self.client = client
+        queue.setSpecific(key: Self.queueToken, value: 1)
+    }
+
+    /// The one door to `listener` and `port`, so they have a single owner. A
+    /// caller already on `queue` — a state handler — runs the body inline:
+    /// `queue.sync` there would wait for the thread that is already running it.
+    private func onQueue<T>(_ body: () -> T) -> T {
+        DispatchQueue.getSpecific(key: Self.queueToken) != nil ? body() : queue.sync(execute: body)
     }
 
     /// Starts on the first free port. Returns false if the listener could not be
-    /// created, which the caller surfaces as "video unavailable" rather than
-    /// hanging.
+    /// created or never became ready, which the caller surfaces as "video
+    /// unavailable" rather than hanging.
     @discardableResult
     func start() -> Bool {
-        guard listener == nil else { return port != 0 }
-        port = 0
-        do {
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
-            let listener = try NWListener(using: params, on: .any)
-            listener.newConnectionHandler = { [weak self] conn in
-                self?.serve(conn)
-            }
-            // The port only exists once the listener is ready. That is a state to
-            // wait on, not a duration to sleep through: a fixed sleep loop either
-            // burns a second of the main thread when the bind is immediate or
-            // gives up while the answer is still on its way. The handler runs on
-            // the listener's queue and signals exactly once, on ready or on the
-            // failure that ends the wait early.
-            let settled = DispatchSemaphore(value: 0)
-            listener.stateUpdateHandler = { [weak self, weak listener] state in
-                switch state {
-                case .ready:
-                    if let bound = listener?.port?.rawValue { self?.port = bound }
-                    settled.signal()
-                case .failed, .cancelled:
-                    settled.signal()
-                default:
-                    break
+        enum Outcome { case running, starting, unbound }
+
+        // The wait for a bound port happens on the caller's thread, never on
+        // `queue`: the state handler that ends the wait runs on `queue`, so
+        // waiting from inside it would wait for the thread that has to signal.
+        let settled = DispatchSemaphore(value: 0)
+        let outcome: Outcome = onQueue { () -> Outcome in
+            guard listener == nil else { return .running }
+            port = 0
+            do {
+                let params = NWParameters.tcp
+                // Loopback and nothing else. Left to itself a listener binds every
+                // local interface, and this proxy attaches the session's own
+                // Cookie to every upstream request, so on a shared network that
+                // is a library anyone can read without signing in. The 127.0.0.1
+                // in `url(for:)` only says where this app connects; it hides the
+                // exposure rather than preventing it.
+                params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+                // The port stays `.any` on both sides: the bind is meant to be
+                // "loopback, whichever port is free", and a fixed required port
+                // would have to agree with this one or the bind fails. Reuse is
+                // kept from the original setup because it is harmless once the
+                // endpoint is pinned — it cannot widen a bind that already names
+                // an address.
+                params.allowLocalEndpointReuse = true
+                let listener = try NWListener(using: params, on: .any)
+                listener.newConnectionHandler = { [weak self] conn in
+                    self?.serve(conn)
                 }
+                // The port only exists once the listener is ready. That is a state
+                // to wait on, not a duration to sleep through: a fixed sleep loop
+                // either burns a second of the main thread when the bind is
+                // immediate or gives up while the answer is still on its way. The
+                // handler runs on the listener's queue and signals exactly once,
+                // on ready or on the failure that ends the wait early.
+                listener.stateUpdateHandler = { [weak self, weak listener] state in
+                    switch state {
+                    case .ready:
+                        // Written on `queue`, where `port` is owned, so a
+                        // concurrent `url(for:)` sees 0 until the bind is real and
+                        // the bound port afterwards.
+                        self?.port = listener?.port?.rawValue ?? 0
+                        settled.signal()
+                    case .failed, .cancelled:
+                        // A listener that died after a successful start must stop
+                        // handing out the port it no longer listens on.
+                        self?.port = 0
+                        settled.signal()
+                    default:
+                        break
+                    }
+                }
+                self.listener = listener
+                listener.start(queue: queue)
+                return .starting
+            } catch {
+                return .unbound
             }
-            listener.start(queue: queue)
-            self.listener = listener
+        }
+
+        switch outcome {
+        case .unbound:
+            return false
+        case .running:
+            return onQueue { port } != 0
+        case .starting:
             // Two seconds is far above the millisecond a loopback bind takes; the
             // timeout only bounds a listener that will never be ready, so the
             // player gets "unavailable" instead of a frozen screen.
             _ = settled.wait(timeout: .now() + 2)
-            guard port != 0 else {
-                listener.cancel()
-                self.listener = nil
+            guard onQueue({ port }) != 0 else {
+                onQueue {
+                    listener?.cancel()
+                    listener = nil
+                    port = 0
+                }
                 return false
             }
             return true
-        } catch {
-            return false
         }
     }
 
     func stop() {
-        listener?.cancel()
-        listener = nil
+        // Cancelled under the same owner as the port it serves: a `url(for:)` on
+        // another thread must never be handed a port whose socket is already gone.
+        onQueue {
+            listener?.cancel()
+            listener = nil
+            port = 0
+        }
     }
 
     func url(for path: String) -> URL? {
-        guard port != 0 else { return nil }
-        return URL(string: "http://127.0.0.1:\(port)\(path)")
+        // Synchronous on purpose: the caller needs an answer now, and the value is
+        // either the bound port or 0. The block is on `queue` only for the read
+        // itself, never while a bind is being awaited.
+        let bound = onQueue { port }
+        guard bound != 0 else { return nil }
+        return URL(string: "http://127.0.0.1:\(bound)\(path)")
     }
 
     // MARK: - HTTP
