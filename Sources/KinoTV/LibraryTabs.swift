@@ -305,10 +305,12 @@ struct LibraryTabs: View {
                     TrashTab(client: client, onOpen: onOpen, barBlocked: $barBlocked)
                         .tabPage(.trash, selection: selection)
 
+                    // 设置 owns no layer any more: its answers are on the rows, and
+                    // the one list (具体对象) is a sheet, which the system keeps the
+                    // tab bar out of. The `barBlocked` flag below is 回收站's.
                     SettingsScreen(client: client, onSignOut: onSignOut,
                                    switching: switchingAccount,
-                                   onSwitchAccount: onSwitchAccount,
-                                   barBlocked: $barBlocked)
+                                   onSwitchAccount: onSwitchAccount)
                         .tabPage(.settings, selection: selection)
 
                 }
